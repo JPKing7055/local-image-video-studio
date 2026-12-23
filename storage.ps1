@@ -8,9 +8,8 @@ function Get-WorkPath($root, $hidden, $id, $kind, $ext) {
         $kind -notin 'history','images','imports' -or $ext -notin 'png','jpg','json') {
         throw '作品識別碼或格式不正確。'
     }
-    $parts = @()
-    if ($hidden) { $parts += 'private' }
-    $parts += $kind
+    $zone = if ($hidden) { 'private' } else { 'general' }
+    $parts = @($zone, $kind)
     if ($kind -ne 'history') { $parts += $id.Substring(0,4)+'-'+$id.Substring(4,2) }
     $parts += "$id.$ext"
     foreach ($part in $parts) {

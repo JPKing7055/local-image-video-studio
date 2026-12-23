@@ -1,6 +1,6 @@
 #requires -Version 7.0
 $ErrorActionPreference='Stop'
-. "$PSScriptRoot\..\services.ps1"
+. "$PSScriptRoot\migrate-works.ps1"
 . "$PSScriptRoot\..\api.ps1"
 
 function Assert-True($condition,$label) {
@@ -73,6 +73,26 @@ try {
     $raw=$stream.ToArray()
     $bitmap.Dispose()
     $stream.Dispose()
+    $legacy=Join-Path $demo 'legacy'
+    $paths=@('images\2025-01\a.png','imports\2025-02\b.png','videos\2025-02\demo.bin','history\entry.json')
+    foreach ($relative in $paths) { Write-Verified "$legacy\$relative" $raw }
+    Write-Verified "$legacy\general\history\entry.json" ([byte[]](1,2,3))
+    Assert-Rejected {Move-LegacyWorks $legacy} '搬移前發現衝突時停止'
+    Assert-True ((Get-Item "$legacy\general\history\entry.json").Length -eq 3 -and
+        @(Get-ChildItem "$legacy" -Recurse -File).Count -eq 5 -and
+        (Test-Path "$legacy\images\2025-01\a.png")) '同名檔案兩份都保留，其他來源未搬動'
+    [IO.File]::Move("$legacy\general\history\entry.json","$legacy\general\history\existing.json")
+    Move-LegacyWorks $legacy
+    Move-LegacyWorks $legacy
+    foreach ($relative in $paths) {
+        $saved=[IO.File]::ReadAllBytes("$legacy\general\$relative")
+        Assert-True ([Convert]::ToBase64String($saved) -ceq [Convert]::ToBase64String($raw)) "搬移後內容完整 $relative"
+    }
+    Assert-True (((Get-ChildItem $legacy -Force -Name | Sort-Object) -join ',') -eq 'general,private') '只移除原本的空目錄'
+    $null=Initialize-Works $works
+    foreach ($zone in 'general','private') {
+        Assert-True (((Get-ChildItem "$works\$zone" -Directory -Name | Sort-Object) -join ',') -eq 'history,images,imports,videos') "$zone 子目錄一致"
+    }
     $chunks=foreach ($type in 'tEXt','iTXt','zTXt') {
         [byte[]](0,0,0,3)+[Text.Encoding]::ASCII.GetBytes($type+'abc')+[byte[]](0,0,0,0)
     }
@@ -97,6 +117,8 @@ try {
     Invoke-ImageTask $works $config $p $state
     Assert-True ($submits -eq 1 -and $state.result -and !(Test-Path $outputFile)) '回應遺失依原識別碼找回，只提交一次'
     $item=Read-Work $works $state.result
+    Assert-True ((Test-Path "$works\general\history\$($item.id).json") -and
+        (Test-Path "$works\general\images\*\$($item.id).png")) '一般成品及歷史存入 general'
     Assert-True ($item.settings.final -eq 'a red apple' -and $null -ne $item.settings.seed) '歷史讀回最終提示詞及種子'
     $import=Invoke-Api '/api/import' @{private=$true;ext='png';data=[Convert]::ToBase64String($raw)} $null
     $p.source=$import.id
@@ -107,6 +129,11 @@ try {
     $state=@{debug=$true}
     Invoke-ImageTask $works $config $p $state
     $edit=Read-Work $works $state.result
+    Assert-True ((Test-Path "$works\private\imports\*\$($import.id).png") -and
+        (Test-Path "$works\private\history\$($edit.id).json") -and
+        (Test-Path "$works\private\images\*\$($edit.id).png")) '私人匯入、歷史與成品維持在 private'
+    $null=Initialize-Works $works
+    Assert-True (((Get-ChildItem $works -Name -Force | Sort-Object) -join ',') -eq 'general,private') '重新初始化不會重建舊目錄'
     $thumb=Get-Thumbnail $works $edit
     Test-PictureBytes $thumb png
     Assert-True ($thumb.Length -gt 0) '從作品資料夾產生歷史縮圖'

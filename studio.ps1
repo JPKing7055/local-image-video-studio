@@ -44,7 +44,6 @@ try {
     }
     $config = Get-Content -Raw "$PSScriptRoot\config.local.json" | ConvertFrom-Json
     $works = Initialize-Works $config.worksDir
-    $null = Initialize-Works (Join-Path $works 'private')
     $template = Get-Content -Raw "$PSScriptRoot\status.html"
     $server.Prefixes.Add($studioUrl)
     $failure = '工作室無法使用 8795，請確認連接埠未被占用。'

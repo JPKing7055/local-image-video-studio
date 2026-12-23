@@ -48,7 +48,7 @@ async function select(item) {
   $('picture').removeAttribute('src');
   if(blob) $('picture').src=URL.createObjectURL(blob);
   current=item;
-  $('secret').checked=Boolean(item?.private);
+  if(item?.private) $('secret').checked=true;
   $('prompt').value=$('final').value=$('seed').value='';
   $('retry').hidden=true;
   if(!item) $('lora').value='';
@@ -173,7 +173,6 @@ $('reuse').onclick=async()=>{
     if(s.source&&!source) throw new Error('找不到這一版的起始圖。');
     await select(source);
     for(const key of settings) $(key).value=s[key];
-    $('secret').checked=hidden;
     $('lora').value=s.lora?'edit':'';
     $('translate').checked=s.translate;
     $('prompt').value=s.prompt;

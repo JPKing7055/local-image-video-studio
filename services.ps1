@@ -7,7 +7,11 @@ function Initialize-Works($path) {
     if ($path -notmatch '^[a-z]:[\\/]') { throw '請將 worksDir 設為本機磁碟的完整路徑。' }
     $root = [IO.Path]::GetFullPath($path)
     $month = Get-Date -Format yyyy-MM
-    foreach ($part in @('', 'history', "images\$month", "videos\$month", "imports\$month")) {
+    $parts = foreach ($zone in 'general','private') {
+        "$zone\history"
+        foreach ($kind in 'images','videos','imports') { "$zone\$kind\$month" }
+    }
+    foreach ($part in $parts) {
         $target = [IO.DirectoryInfo]::new([IO.Path]::Combine($root,$part))
         for ($p = $target; $p; $p = $p.Parent) {
             if ($p.FullName.TrimEnd('\') -eq $PSScriptRoot -or
