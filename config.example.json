@@ -1,0 +1,12 @@
+{
+  "worksDir": "E:/My-Own-Works/image-video-works",
+  "ollama": {
+    "exe": "C:/Ollama/ollama.exe",
+    "args": ["serve"]
+  },
+  "comfy": {
+    "dir": "D:/ComfyUI_windows_portable",
+    "exe": "python_embeded/python.exe",
+    "args": ["-s", "ComfyUI/main.py", "--windows-standalone-build", "--port", "8189", "--listen", "127.0.0.1", "--disable-auto-launch", "--offline"]
+  }
+}
