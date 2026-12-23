@@ -5,7 +5,7 @@ function New-WorkId {
 
 function Get-WorkPath($root, $hidden, $id, $kind, $ext) {
     if ($id -isnot [string] -or $id -cnotmatch '\A[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z' -or
-        $kind -notin 'history','images','imports' -or $ext -notin 'png','jpg','json') {
+        $kind -notin 'history','images','imports','videos' -or $ext -notin 'png','jpg','json','mp4') {
         throw '作品識別碼或格式不正確。'
     }
     $zone = if ($hidden) { 'private' } else { 'general' }
@@ -27,8 +27,9 @@ function Read-Work($root, $id) {
         $path = Get-WorkPath $root $hidden $id history json
         if ([IO.File]::Exists($path)) {
             $item = [IO.File]::ReadAllText($path) | ConvertFrom-Json -AsHashtable
-            if ($item.id -cne $id -or $item.private -ne $hidden -or $item.kind -notin 'images','imports' -or
-                $item.ext -notin 'png','jpg') { throw '歷史紀錄格式異常。' }
+            if ($item.id -cne $id -or $item.private -ne $hidden -or
+                !(($item.kind -in 'images','imports' -and $item.ext -in 'png','jpg') -or
+                  ($item.kind -eq 'videos' -and $item.ext -eq 'mp4'))) { throw '歷史紀錄格式異常。' }
             return $item
         }
     }
@@ -55,6 +56,9 @@ function Read-Picture($root, $item) {
 }
 
 function Get-Thumbnail($root,$item) {
+    if ($item.kind -eq 'videos') {
+        return ,([IO.File]::ReadAllBytes((Get-WorkPath $root $item.private $item.id videos png)))
+    }
     $stream=[IO.MemoryStream]::new((Read-Picture $root $item))
     $output=[IO.MemoryStream]::new()
     $original=$preview=$null
@@ -111,6 +115,28 @@ function Write-Verified($path,[byte[]]$data) {
         if ((Get-FileHash -LiteralPath $temp).Hash -ne $hash) { throw '存檔驗證失敗。' }
         [IO.File]::Move($temp,$path)
     } finally { [IO.File]::Delete($temp) }
+}
+
+function Save-Video($root,$item,$sourcePath,$python) {
+    $path = Get-WorkPath $root $item.private $item.id videos mp4
+    $poster = Get-WorkPath $root $item.private $item.id videos png
+    $meta = Get-WorkPath $root $item.private $item.id history json
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    $temp = "$path.$([guid]::NewGuid()).tmp"
+    try {
+        & $python -B -s "$PSScriptRoot\video.py" $sourcePath $temp "$temp.png" $item.settings.resolution $item.settings.frames 2>$null
+        if ($LASTEXITCODE) { throw '影片封裝或逐格驗證失敗，原檔保留在 ComfyUI。' }
+        $item.created = [datetimeoffset]::Now.ToUnixTimeMilliseconds()
+        [IO.File]::Move($temp,$path)
+        try {
+            [IO.File]::Move("$temp.png",$poster)
+            try { Write-Verified $meta ([Text.Encoding]::UTF8.GetBytes(($item | ConvertTo-Json -Depth 10))) }
+            catch { [IO.File]::Delete($poster); throw }
+        } catch { [IO.File]::Delete($path); throw }
+    } finally {
+        [IO.File]::Delete($temp)
+        [IO.File]::Delete("$temp.png")
+    }
 }
 
 function Save-Work($root,$item,[byte[]]$data) {

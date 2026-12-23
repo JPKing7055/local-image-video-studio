@@ -21,10 +21,11 @@ function Read-LocalApi($url,$seconds) {
         '*/api/tags' {return @{models=@(@{name=$promptModel;digest='local'})}}
         '*/system_stats' {return @{devices=@(@{type='cuda';torch_vram_total=0})}}
         '*/object_info' {return $nodes}
-        '*/queue' {return @{queue_running=@();queue_pending=@()}}
+        '*/queue' {return @{queue_running=@();queue_pending=@($pendingIds)}}
         '*/history/*' {
             $id=$url.Split('/')[-1]
             if ($id -ne $submitted) {throw '任務編號不符'}
+            if ($simulateOOM) { return @{$id=@{status=@{status_str='error';messages=@('CUDA out of memory')}}} }
             $file=@{filename=$id+'_00001_.png';subfolder='LocalStudio';type='output'}
             return @{$id=@{status=@{completed=$true};outputs=@{'7'=@{images=@($file)}}}}
         }
@@ -51,6 +52,7 @@ function Send-LocalJson($url,$body,$timeout) {
 $demo=Join-Path ([IO.Path]::GetTempPath()) ("studio-"+[guid]::NewGuid())
 $works=Join-Path $demo 'works'
 $config=@{comfy=@{dir=$demo}}
+$pendingIds=@()
 $loaded=@()
 $submits=0
 $p=@{prompt='請畫 "蘋果"';source='';translate=$true;private=$false;final='';resolution=512;steps=12;seed=$null;decoder='tiled';base='qwen21';lora=$false;strength=1}
@@ -157,6 +159,37 @@ try {
     $req.Headers.Origin='https://other.invalid'
     Assert-Rejected {Read-JsonRequest $req} '拒絕其他網站'
     $req.InputStream.Dispose()
+    $video=@{video=$true;frames=49;resolution=512;seed=123;steps=20;decoder='full';base='qwen21';
+        translate=$true;private=$false;source='';strength=1;lora=$false;prompt='向右滾動';final='Roll to the right.'}
+    Assert-Settings $video
+    $text=New-ImageGraph $video 'demo' ''
+    Assert-True (!$text.Contains('8') -and !$text.'10'.inputs.Contains('start_image') -and
+        $text.'6'.class_type -eq 'VAEDecode' -and $text.'11'.inputs.fps -eq 24) '文字生影片移除起始圖並使用完整解碼'
+    $video.source=$import.id
+    $video.decoder='tiled'
+    $video=Resolve-Settings $works $video
+    $g=New-ImageGraph $video 'demo' 'start.png'
+    Assert-True ($video.private -and $g.'8'.inputs.image -eq 'start.png' -and $g.'10'.inputs.start_image[0] -eq '8' -and
+        $g.'6'.class_type -eq 'VAEDecodeTiled' -and $g.'10'.inputs.length -eq 49 -and
+        $g.'10'.inputs.width -eq 512 -and $g.'10'.inputs.height -eq 512 -and $g.'5'.inputs.steps -eq 20) '私人圖轉影片繼承設定並保留參考圖'
+    foreach ($bad in @(@{frames=50},@{resolution=768},@{lora=$true},@{frames='49'})) {
+        $invalid=$video.Clone()
+        foreach ($k in $bad.Keys) { $invalid[$k]=$bad[$k] }
+        Assert-Rejected {Assert-Settings $invalid} '拒絕無效影片設定'
+    }
+    $clip=@{id=New-WorkId;private=$true;source=$import.id;settings=$video;kind='videos';ext='mp4'}
+    $meta=Get-WorkPath $works $true $clip.id history json
+    Write-Verified $meta ([Text.Encoding]::UTF8.GetBytes(($clip|ConvertTo-Json -Depth 6)))
+    $again=Resolve-Settings $works @{revision=$clip.id;prompt='鏡頭拉近';final='';seed=400;private=$false;source='';steps=4}
+    Assert-True ($again.private -and $again.source -eq $import.id -and $again.seed -eq 123 -and
+        $again.steps -eq 20 -and $again.prompt -eq '鏡頭拉近' -and !$again.final) '重做只換提示詞，忽略竄改的來源、種子、私人狀態與步數'
+    $pendingIds=@('busy')
+    Assert-Rejected {Release-ComfyModels} '其他任務排隊時不釋放模型'
+    $simulateOOM=$true
+    $before=$submits
+    $warned=$false
+    try { Wait-Image $submitted @{} } catch { $warned=$_.Exception.Message -like '*顯存不足*分塊*' }
+    Assert-True ($warned -and $before -eq $submits) '顯存不足時提示分塊解碼且不重送'
 } finally {
     $folder=[IO.Path]::GetFullPath($demo)
     if ((Split-Path $folder) -eq ([IO.Path]::GetTempPath()).TrimEnd('\') -and

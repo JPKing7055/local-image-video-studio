@@ -32,7 +32,10 @@ foreach ($file in Get-ChildItem "$PSScriptRoot\workflows\comfyui\*.api.json") {
     }
 }
 $flows = @(Get-Workflows $nodes 'D:\Demo')
-Assert-Result ($flows.Count -eq 3 -and !$flows.Missing) '三個工作流皆可核對'
+Assert-Result ($flows[3].Missing -match '省略起始圖') '節點未宣告選填時停用文字生影片'
+$nodes.Wan22ImageToVideoLatent.input.optional=@{start_image=@('IMAGE',@{})}
+$flows = @(Get-Workflows $nodes 'D:\Demo')
+Assert-Result ($flows.Count -eq 4 -and !$flows.Missing) '四個工作流皆可核對'
 $nodes.VAELoader.input.required.vae_name[0] = @('wan2.2_vae.safetensors')
 $flows = @(Get-Workflows $nodes 'D:\Demo')
 Assert-Result ($flows[0].Missing[0] -like '*qwen_image_2.1_vae_bf16.safetensors*models\vae*' -and !$flows[2].Missing.Count) '缺少模型時列出檔名與位置'

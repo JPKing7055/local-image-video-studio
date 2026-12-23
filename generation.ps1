@@ -2,13 +2,14 @@
 
 function Assert-Settings($p) {
     if ($p -isnot [System.Collections.IDictionary] -or
-        ($p.Keys | Where-Object { $_ -cnotin 'prompt','final','source','private','resolution','steps','seed','decoder','base','lora','strength','translate' }) -or
+        ($p.Keys | Where-Object { $_ -cnotin 'prompt','final','source','private','resolution','steps','seed','decoder','base','lora','strength','translate','video','frames' }) -or
+        ($p.Contains('video') -and $p.video -isnot [bool]) -or
         $p.prompt -isnot [string] -or !$p.prompt.Trim() -or $p.prompt.Length -gt 8000 -or
         $p.final -isnot [string] -or $p.final.Length -gt 8000 -or $p.source -isnot [string] -or
         $p.private -isnot [bool] -or $p.lora -isnot [bool] -or $p.translate -isnot [bool] -or
         $p.decoder -isnot [string] -or $p.decoder -cnotin 'full','tiled' -or
         $p.base -isnot [string] -or $p.base -cnotin 'qwen21','nqa-v1' -or ($p.lora -and !$p.source)) {
-        throw '請檢查圖片設定及提示詞（1 至 8000 字），LoRA 僅支援改圖。'
+        throw '請檢查生成設定及提示詞（1 至 8000 字），LoRA 僅支援改圖。'
     }
     if ($null -eq $p.seed) { $p.seed = Get-Random -Minimum 0 -Maximum 2147483647 }
     foreach ($key in 'seed','resolution','steps','strength') {
@@ -18,13 +19,32 @@ function Assert-Settings($p) {
             throw '進階設定數字不正確。'
         }
     }
-    if ($p.resolution -notin 512,768 -or $p.steps -lt 4 -or $p.steps -gt 40 -or
+    if ($p.video) {
+        if ($p.lora -or $p.base -ne 'qwen21' -or $p.resolution -notin 384,512 -or
+            ($p.frames -isnot [int] -and $p.frames -isnot [long]) -or $p.frames -notin 49,73,121) {
+            throw '影片尺寸限 384 或 512，影格數限 49、73 或 121，不支援圖片底模與 LoRA。'
+        }
+    } elseif ($p.resolution -notin 512,768 -or $p.Contains('frames')) { throw '圖片尺寸可選 512 或 768。' }
+    if ($p.steps -lt 4 -or $p.steps -gt 40 -or
         $p.seed -lt 0 -or $p.seed -gt 2147483647 -or $p.strength -lt 0 -or $p.strength -gt 2) {
-        throw '尺寸可選 512 或 768，步數 4 到 40，種子 0 到 2147483647，強度 0 到 2。'
+        throw '步數 4 到 40，種子 0 到 2147483647，強度 0 到 2。'
     }
 }
 
 function New-ImageGraph($p,$jobId,$imageName) {
+    if ($p.video) {
+        $mode = if ($p.source) { 'i2v' } else { 't2v' }
+        $graph = Get-Content -Raw "$PSScriptRoot\workflows\comfyui\wan22-$mode.api.json" | ConvertFrom-Json -AsHashtable
+        $graph.'4'.inputs.text = $p.final
+        $graph.'5'.inputs.steps = $p.steps
+        $graph.'5'.inputs.seed = $p.seed
+        $graph.'7'.inputs.filename_prefix = "LocalStudio/$jobId"
+        if ($p.source) { $graph.'8'.inputs.image = $imageName }
+        $graph.'10'.inputs.width = $graph.'10'.inputs.height = $p.resolution
+        $graph.'10'.inputs.length = $p.frames
+        if ($p.decoder -eq 'full') { $graph['6'] = @{class_type='VAEDecode';inputs=@{samples=@('5',0);vae=@('3',0)}} }
+        return $graph
+    }
     $mode = if ($p.source) { 'edit' } else { 'text' }
     $graph = Get-Content -Raw "$PSScriptRoot\workflows\comfyui\qwen-image21-$mode.api.json" | ConvertFrom-Json -AsHashtable
     if ($p.base -eq 'nqa-v1') { $graph.'1'.inputs.unet_name = 'NQA_V1_fp16.safetensors' }
@@ -68,10 +88,9 @@ function Assert-OllamaFree([switch]$AllowOffline) {
     }
 }
 
-function Get-EnglishPrompt($p,$state) {
+function Release-ComfyModels {
     $base = $endpoints.ComfyUI
     Assert-IdleQueue
-    Assert-OllamaFree
     $null = Send-LocalJson "$base/free" @{unload_models=$true;free_memory=$true}
     for ($i=0;$i -lt 60;$i++) {
         Start-Sleep -Milliseconds 500
@@ -81,6 +100,10 @@ function Get-EnglishPrompt($p,$state) {
         if ($null -ne $gpu.torch_vram_total -and $gpu.torch_vram_total -le 134217728) { break }
     }
     if ($i -eq 60) { throw 'ComfyUI 尚未釋放顯存，請稍後再試。' }
+}
+
+function Get-EnglishPrompt($p,$state) {
+    Assert-OllamaFree
     $state.step = '整理提示詞'
     $ollama = $endpoints.Ollama
     $tags = Read-LocalApi "$ollama/api/tags" 10
@@ -91,6 +114,11 @@ function Get-EnglishPrompt($p,$state) {
     }
     $instruction = 'Turn the supplied image description into one concise image prompt in English. Faithfully preserve the described subjects, colors, appearance, composition and background. Do not invent changes or missing details. Output only the prompt.'
     if ($p.source) { $instruction = 'Translate this image editing instruction into concise English. Preserve the requested change exactly. Return only the instruction.' }
+    if ($p.video -and $p.source) {
+        $instruction = 'Write an English motion-only prompt for image-to-video. The image already establishes the first frame. State one primary subject action with clear direction and modest extent, then the requested camera behavior. Use only a short subject identifier. Do not restate appearance, clothing, colors, background, composition or lighting. Do not add people, objects, effects, scene cuts, actions or camera movements not requested. Never invent duration, resolution, FPS or audio. Output only the prompt, at most 70 words.'
+    } elseif ($p.video) {
+        $instruction = 'Write a concise English text-to-video prompt with the given subject, scene, one primary action and camera framing or motion. Keep unspecified details neutral. Do not invent people, objects, effects or extra actions. Output only the prompt.'
+    }
     $reply = Send-LocalJson "$ollama/api/chat" @{
         model=$promptModel; stream=$false; keep_alive=0
         messages=@(@{role='system';content=$instruction},@{role='user';content=$p.prompt})
@@ -122,8 +150,8 @@ function Wait-Image($jobId,$state) {
         }
         if ($entry) {
             if ($entry.status.status_str -eq 'error' -or !$entry.status.completed) {
-                if (($entry.status.messages | ConvertTo-Json -Depth 4 -WarningAction SilentlyContinue) -match 'out.of.memory|outofmemory') {
-                    throw '顯存不足，請使用 512 尺寸和分塊解碼。'
+                if (($entry.status.messages | ConvertTo-Json -Depth 4 -WarningAction SilentlyContinue) -match 'out.of.memory|outofmemory|cuda.*alloc|not enough memory') {
+                    throw '顯存不足，請在進階改用分塊解碼或較小尺寸。未自動降低設定或重送。'
                 }
                 throw 'ComfyUI 生成失敗或遭中斷，請檢查模型與顯存。'
             }
@@ -150,11 +178,20 @@ function Invoke-ImageTask($root,$config,$p,$state) {
         $imageName = ''
         if ($p.source) {
             $source = Read-Work $root $p.source
+            if ($source.kind -eq 'videos') { throw '請使用影片的起始圖。' }
             $p.private = $p.private -or $source.private
             $imageName = "LocalStudio-$jobId.$($source.ext)"
         }
         $graph = New-ImageGraph $p $jobId $imageName
         $info = Read-LocalApi "$base/object_info" 60
+        if ($p.video) {
+            if (!$p.source -and !$info.Wan22ImageToVideoLatent.input.optional.start_image) {
+                throw '目前 ComfyUI 不支援省略起始圖，已停止文字生影片。'
+            }
+            $python=Join-Path $config.comfy.dir $config.comfy.exe
+            & $python -B -s -c 'import av; assert hasattr(av.container.OutputContainer, "add_stream_from_template")' 2>$null
+            if ($LASTEXITCODE) { throw '找不到支援無損封裝的內建 PyAV，已停止影片任務。' }
+        }
         $folders = @{unet_name='diffusion_models';clip_name='text_encoders';vae_name='vae';lora_name='loras'}
         foreach ($node in $graph.Values) {
             $type=$node.class_type
@@ -168,6 +205,7 @@ function Invoke-ImageTask($root,$config,$p,$state) {
                 if ($name -notin $choices) { throw "缺少 $name，請放入 $dir\models\$($folders[$key])\" }
             }
         }
+        Release-ComfyModels
         if (!$p.final.Trim()) {
             if ($p.translate) {
                 try { $p.final = Get-EnglishPrompt $p $state }
@@ -196,11 +234,15 @@ function Invoke-ImageTask($root,$config,$p,$state) {
         $file = Wait-Image $jobId $state
         $state.step='存檔'
         $failure='存檔失敗，原檔保留在 ComfyUI，請檢查作品資料夾權限與空間。'
+        $ext = if ($p.video) { 'mp4' } else { 'png' }
         if ($file.type -ne 'output' -or $file.subfolder -cne 'LocalStudio' -or
-            $file.filename -cnotmatch "\A${jobId}_[0-9]+_\.png\z") { throw '成品路徑不符合任務，未清理任何檔案。' }
+            $file.filename -cnotmatch "\A${jobId}_[0-9]+_\.$ext\z") { throw '成品路徑不符合任務，未清理任何檔案。' }
         $outputPath=Join-Path "$dir\output\LocalStudio" $file.filename
-        $item=@{id=New-WorkId;kind='images';ext='png';private=$p.private;settings=$p;source=$p.source}
-        Save-Work $root $item ([IO.File]::ReadAllBytes($outputPath))
+        $item=@{id=New-WorkId;kind='images';ext=$ext;private=$p.private;settings=$p;source=$p.source}
+        if ($p.video) {
+            $item.kind='videos'
+            Save-Video $root $item $outputPath $python
+        } else { Save-Work $root $item ([IO.File]::ReadAllBytes($outputPath)) }
         $state.result=$item.id
         try {
             [IO.File]::Delete($outputPath)

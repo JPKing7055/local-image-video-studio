@@ -6,24 +6,41 @@ $worker = $null
 function Update-Worker {
     if ($script:worker -and $script:pendingTask.IsCompleted) {
         try { $null = $script:worker.EndInvoke($script:pendingTask) }
-        catch { $taskState.error = '圖片處理程序中斷，請先查看 ComfyUI 任務狀態。' }
+        catch { $taskState.error = '生成程序中斷，請先查看 ComfyUI 任務狀態。' }
         finally { $script:worker.Dispose(); $script:worker=$null }
         if (!$taskState.finished) {
             $taskState.step='失敗'
-            $taskState.error='圖片處理程序中斷，請先查看 ComfyUI 任務狀態。'
+            $taskState.error='生成程序中斷，請先查看 ComfyUI 任務狀態。'
             $taskState.finished=[datetimeoffset]::Now.ToUnixTimeMilliseconds()
         }
     }
 }
 
+function Resolve-Settings($root,$settings) {
+    if ($settings.Contains('revision')) {
+        $previous = Read-Work $root $settings.revision
+        if ($previous.kind -ne 'videos' -or !$previous.settings.video) { throw '請先選取影片。' }
+        $saved = $previous.settings
+        $saved.source = $previous.source
+        $saved.private = $previous.private
+        $saved.prompt = $settings.prompt
+        $saved.final = $settings.final
+        $saved.translate = $true
+        $settings = $saved
+    }
+    Assert-Settings $settings
+    if ($settings.source) {
+        $source=Read-Work $root $settings.source
+        if ($source.kind -eq 'videos') { throw '請使用影片的起始圖。' }
+        $settings.private=$settings.private -or $source.private
+    }
+    return $settings
+}
+
 function Start-ImageWorker($settings) {
     Update-Worker
     if ($script:worker) { throw '已有任務執行中，請等待完成。' }
-    Assert-Settings $settings
-    if ($settings.source) {
-        $source=Read-Work $works $settings.source
-        $settings.private=$settings.private -or $source.private
-    }
+    $settings=Resolve-Settings $works $settings
     $script:taskState = [hashtable]::Synchronized(@{
         token=[guid]::NewGuid().ToString('N');step='切換模型'
         started=[datetimeoffset]::Now.ToUnixTimeMilliseconds()
@@ -67,7 +84,7 @@ function Invoke-Api($route,$body,$response) {
         }
         '/api/image' {
             $item=Read-Work $works $body.id
-            $response.ContentType=if ($item.ext -eq 'jpg') {'image/jpeg'} else {'image/png'}
+            $response.ContentType=if ($item.ext -eq 'mp4') {'video/mp4'} elseif ($item.ext -eq 'jpg') {'image/jpeg'} else {'image/png'}
             return ,(Read-Picture $works $item)
         }
         '/api/thumb' {
@@ -103,7 +120,7 @@ function Show-Studio($context) {
     $response.Headers['Cache-Control']='no-store'
     $response.Headers['Cross-Origin-Resource-Policy']='same-origin'
     $response.Headers['X-Content-Type-Options']='nosniff'
-    $response.Headers['Content-Security-Policy']="default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+    $response.Headers['Content-Security-Policy']="default-src 'self'; img-src 'self' blob:; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
     try {
         if ($request.Headers['Host'] -cne '127.0.0.1:8795' -or
             ($request.Headers['Origin'] -and $request.Headers['Origin'] -cne 'http://127.0.0.1:8795') -or
