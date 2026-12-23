@@ -135,7 +135,7 @@ function renderTurns(pending='') {
 function recentTurns(all,reserve=0) {
   const kept=all.slice(-10);
   let size=kept.reduce((n,t)=>n+t.user.length+t.reply.length,reserve);
-  while(kept.length && size>2400) {
+  while(kept.length && size>4500) {
     const old=kept.shift();
     size-=old.user.length+old.reply.length;
   }
@@ -148,6 +148,7 @@ function discussionMode() {
 async function discuss(compile) {
   if(busy) return;
   const text=$('chatText').value.trim();
+  if(text.length>2000) return showChatStatus('每則訊息限 2000 字，請縮短後再送出。',true);
   if(compile && text) return showChatStatus('請先送出或清空尚未送出的訊息。',true);
   if(compile?!turns.length:!text) return showChatStatus('請先輸入討論內容。',true);
   const mode=compile?discussionMode():'chat';
@@ -177,7 +178,9 @@ async function discuss(compile) {
           $('advanced').setAttribute('aria-expanded','true');
           showChatStatus('已填入最終提示詞，請確認後再手動生成。');
         } else {
-          turns=recentTurns([...context,{user:text,reply:state.answer}]);
+          const next=recentTurns([...context,{user:text,reply:state.answer}]);
+          if(next.length<turns.length+1) $('chatTrimmed').hidden=false;
+          turns=next;
           $('chatText').value='';
           showChatStatus('');
         }
@@ -212,12 +215,21 @@ $('discuss').onclick=()=>{
   if(!$('discussion').hidden) $('chatText').focus();
 };
 $('chatSend').onclick=()=>discuss(false);
+$('chatText').onbeforeinput=e=>{
+  const field=$('chatText');
+  if(e.data && field.value.length+e.data.length-(field.selectionEnd-field.selectionStart)>field.maxLength) {
+    e.preventDefault();
+    showChatStatus('每則訊息限 2000 字，請縮短後再輸入。',true);
+  }
+};
 $('chatCompile').onclick=()=>discuss(true);
 $('chatStop').onclick=()=>stopDiscussion(discussionJob);
 $('chatClear').onclick=()=>{
+  $('chatTrimmed').hidden=true;
   turns=[]; $('chatText').value=''; renderTurns(); showChatStatus('已清除對話。'); update();
 };
 window.onpagehide=()=>{
+  $('chatTrimmed').hidden=true;
   if(discussionJob?.token) fetch('/api/discuss-stop',{method:'POST',keepalive:true,
     headers:{'Content-Type':'application/json','X-Studio':session},body:JSON.stringify({token:discussionJob.token})}).catch(()=>{});
   if(discussionJob) { discussionJob=null; busy=false; }

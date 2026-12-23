@@ -41,6 +41,7 @@ button:disabled,select:disabled,input:disabled{opacity:.6;cursor:default}
 #chatCompile{margin-left:auto;color:var(--green);border-color:#bed4c9}
 #chatStatus:not(:empty){margin-top:10px}
 #chatStatus.error{color:#a6331b}
+#chatTrimmed{margin-top:8px;padding:6px 10px;background:#fff3d9;color:#814613;border-radius:8px}
 form,aside{background:white;border:1px solid var(--line);border-radius:18px;padding:16px 18px}
 form{box-shadow:0 6px 18px #20373307}
 form:focus-within{border-color:#8dbbaa}

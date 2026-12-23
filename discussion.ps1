@@ -2,8 +2,8 @@
 function New-DiscussionRequest($body) {
     if ($body.mode -isnot [string] -or $body.mode -cnotin 'chat','image','edit','video','motion' -or
         $body.turns -isnot [array] -or $body.turns.Count -gt 10 -or $body.text -isnot [string] -or
-        $body.text.Length -gt 1000 -or ($body.mode -eq 'chat' -and !$body.text.Trim()) -or
-        ($body.mode -ne 'chat' -and ($body.text -or !$body.turns.Count))) { throw '請先送出討論內容，每次限 1000 字。' }
+        $body.text.Length -gt 2000 -or ($body.mode -eq 'chat' -and !$body.text.Trim()) -or
+        ($body.mode -ne 'chat' -and ($body.text -or !$body.turns.Count))) { throw '請先送出討論內容，每則訊息限 2000 字。' }
     $rules='僅在使用者要求畫面有人類時，人物才一律設定為明確成年的原創角色。物品、動物、風景不可擬人化或加入人物。保留使用者已決定的所有細節、動作、限制和鏡頭要求，以最新決定為準，不採用未確認的提議，不自行添加或改動內容。'
     if ($body.mode -eq 'chat') {
         $rules+='你是圖影提示詞討論助手。全程只用繁體中文，限一至兩句短句，不列清單。先回答使用者的問題。需要釐清時，從主體、服裝、動作、鏡頭、光線與背景中只挑一項，最多問一個問題就停下等回答。不要重問已確定的事項。'
@@ -20,17 +20,18 @@ function New-DiscussionRequest($body) {
     $length=$body.text.Length
     foreach ($turn in $body.turns) {
         if ($turn -isnot [Collections.IDictionary] -or $turn.user -isnot [string] -or $turn.reply -isnot [string] -or
-            !$turn.user.Trim() -or !$turn.reply.Trim() -or $turn.user.Length -gt 1000 -or $turn.reply.Length -gt 1000) {
+            !$turn.user.Trim() -or !$turn.reply.Trim() -or $turn.user.Length -gt 2000 -or $turn.reply.Length -gt 1000) {
             throw '討論內容格式不正確，請清除後再試。'
         }
         $length+=$turn.user.Length+$turn.reply.Length
         $messages+=@(@{role='user';content=$turn.user},@{role='assistant';content=$turn.reply})
     }
-    if ($length -gt 2400) { throw '討論內容過長，請縮短後再試。' }
+    if ($length -gt 4500) { throw '討論內容合計上限為 4500 字，請縮短後再試。' }
+    $predict=if ($body.mode -eq 'chat') { 384 } else { 800 }
     $last=if ($body.mode -eq 'chat') { $body.text } else { 'Compile the agreed details into the requested English prompt now.' }
     $messages+=@{role='user';content=$last}
     return @{model=$promptModel;stream=$false;keep_alive='2m';messages=$messages
-        options=@{temperature=0;num_predict=384;num_ctx=8192}}
+        options=@{temperature=0;num_predict=$predict;num_ctx=8192}}
 }
 
 # /api/ps 沒有專案識別碼。只認領從空白狀態載入的模型，期限一旦變動就放棄所有權。
@@ -115,7 +116,10 @@ function Invoke-Discussion($request,$mode,$state,$cache,$cancel) {
             catch { $cache.chat=$null }
         }
         $text=([string]$reply.message.content).Trim()
-        if (!$reply.done -or !$text -or $reply.done_reason -eq 'length' -or $text.Length -gt 1000) {
+        if ($mode -ne 'chat' -and $text.Length -gt 3000) {
+            throw '整理結果超過 3000 字元，請縮短討論內容後再試。'
+        }
+        if (!$reply.done -or !$text -or $reply.done_reason -eq 'length' -or ($mode -eq 'chat' -and $text.Length -gt 1000)) {
             throw 'Ollama 回覆不完整，請縮短內容後再試。'
         }
         if ($mode -ne 'chat' -and ($text -notmatch '[a-z]' -or $text -match '[一-龥]')) {

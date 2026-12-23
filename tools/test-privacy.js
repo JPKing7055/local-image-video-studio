@@ -48,6 +48,7 @@ test('討論限制輪數，四種整理只填入提示詞，覆蓋前確認，�
   assert.equal(sent.at(-1).turns.length,10);
   assert.equal(sent.at(-1).turns[0].user,'1');
   assert.equal(get('dialogue').children.length,20);
+  assert.equal(get('chatTrimmed').hidden,false);
   get('final').value='old';
   window.confirm=()=>false;
   await get('chatCompile').onclick();
@@ -64,13 +65,49 @@ test('討論限制輪數，四種整理只填入提示詞，覆蓋前確認，�
   await get('chatCompile').onclick();
   assert.deepEqual(sent.slice(-4).map(x=>x.mode),['image','edit','motion','video']);
   assert.ok(sent.every(x=>typeof x==='object'));
+  get('chatClear').onclick();
+  assert.equal(get('chatTrimmed').hidden,true);
   for(let i=0;i<3;i++){
-    get('chatText').value='a'.repeat(1000);
+    get('chatText').value='a'.repeat(2000);
     await get('chatSend').onclick();
+    assert.equal(get('chatTrimmed').hidden,i<2);
   }
   assert.equal(sent.at(-1).turns.length,1);
   window.onpagehide();
   assert.equal(get('dialogue').children.length,0);
+  assert.equal(get('chatTrimmed').hidden,true);
+});
+
+test('長英文提示詞完整填入，超限提醒且原內容不變',async()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+  assert.match(html,/id="chatTrimmed"[^>]*hidden>較早的內容已不再參考，重要設定請重新說明</);
+  assert.match(html,/id="chatText"[^>]*maxlength="2000"/);
+  const long='A softly lit scene. '.repeat(90).trim();
+  let reply={answer:'ok'};
+  const {get}=openStudio(async url=>{
+    if(url==='/api/history') return Response.json({items:[]});
+    if(url==='/api/discuss') return Response.json({token:'test'});
+    assert.equal(url,'/api/discuss-progress');
+    return Response.json({busy:false,...reply});
+  });
+  const field=get('chatText');
+  field.maxLength=2000;
+  field.selectionStart=field.selectionEnd=0;
+  let blocked=false;
+  field.onbeforeinput({data:'a'.repeat(2001),preventDefault(){blocked=true;}});
+  assert.equal(blocked,true);
+  assert.match(get('chatStatus').textContent,/2000/);
+  field.value='a'.repeat(2000);
+  await get('chatSend').onclick();
+  reply={answer:long};
+  await get('chatCompile').onclick();
+  assert.ok(long.length>1500);
+  assert.equal(get('final').value,long);
+  assert.equal(get('options').hidden,false);
+  reply={error:'整理結果超過 3000 字元，請縮短討論內容後再試。'};
+  await get('chatCompile').onclick();
+  assert.match(get('chatStatus').textContent,/3000/);
+  assert.equal(get('final').value,long);
 });
 
 test('管理只全選可見作品，取消不移除，確認後重整清單',async()=>{
