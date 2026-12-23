@@ -20,9 +20,10 @@ function Assert-Settings($p) {
         }
     }
     if ($p.video) {
-        if ($p.lora -or $p.base -ne 'qwen21' -or $p.resolution -notin 384,512 -or
-            ($p.frames -isnot [int] -and $p.frames -isnot [long]) -or $p.frames -notin 49,73,121) {
-            throw '影片尺寸限 384 或 512，影格數限 49、73 或 121，不支援圖片底模與 LoRA。'
+        if ($p.lora -or $p.base -ne 'qwen21' -or $p.steps -ne 4 -or $p.resolution -notin 384,480,640 -or
+            ($p.frames -isnot [int] -and $p.frames -isnot [long]) -or $p.frames -notin 33,49,81 -or
+            ($p.resolution -eq 640 -and $p.frames -ne 33) -or ($p.frames -eq 81 -and $p.resolution -ne 480)) {
+            throw '請選擇支援的影片尺寸與長度，Turbo 固定 4 步。'
         }
     } elseif ($p.resolution -notin 512,768 -or $p.Contains('frames')) { throw '圖片尺寸可選 512 或 768。' }
     if ($p.steps -lt 4 -or $p.steps -gt 40 -or
@@ -31,16 +32,41 @@ function Assert-Settings($p) {
     }
 }
 
-function New-ImageGraph($p,$jobId,$imageName) {
+function Get-VideoSize($width,$height,$resolution) {
+    $ratio=[Math]::Clamp([double]$width/$height,0.5,2.0)
+    $long=[Math]::Sqrt([Math]::Max($ratio,1/$ratio))
+    $shortSide=16*[Math]::Round($resolution/$long/16)
+    $longSide=[Math]::Min(2.0*$shortSide,16*[Math]::Round($resolution*$long/16))
+    if ($width -lt $height) { return [int]$shortSide,[int]$longSide }
+    return [int]$longSide,[int]$shortSide
+}
+
+function New-ImageGraph($p,$jobId,$imageName,$picture) {
     if ($p.video) {
-        $mode = if ($p.source) { 'i2v' } else { 't2v' }
-        $graph = Get-Content -Raw "$PSScriptRoot\workflows\comfyui\wan22-$mode.api.json" | ConvertFrom-Json -AsHashtable
+        if (!$p.source) { throw '影片需要起始圖。' }
+        $graph = Get-Content -Raw "$PSScriptRoot\workflows\comfyui\wan22-i2v.api.json" | ConvertFrom-Json -AsHashtable
         $graph.'4'.inputs.text = $p.final
-        $graph.'5'.inputs.steps = $p.steps
-        $graph.'5'.inputs.seed = $p.seed
+        $graph.'14'.inputs.noise_seed = $p.seed
         $graph.'7'.inputs.filename_prefix = "LocalStudio/$jobId"
-        if ($p.source) { $graph.'8'.inputs.image = $imageName }
-        $graph.'10'.inputs.width = $graph.'10'.inputs.height = $p.resolution
+        $graph.'8'.inputs.image = $imageName
+        $stream=[IO.MemoryStream]::new($picture)
+        try {
+            $img=[Drawing.Image]::FromStream($stream)
+            $w,$h=$img.Width,$img.Height
+            if (274 -in $img.PropertyIdList -and $img.GetPropertyItem(274).Value[0] -in 5,6,7,8) { $w,$h=$h,$w }
+        } finally { if ($img) { $img.Dispose() }; $stream.Dispose() }
+        $width,$height=Get-VideoSize $w $h $p.resolution
+        foreach ($id in '10','18') {
+            $graph[$id].inputs.width=$width
+            $graph[$id].inputs.height=$height
+        }
+        # 先裁切超出比例的部分，再調整至 16 倍數，避免節點自行二次裁切。
+        if ($w -gt 2*$h -or $h -gt 2*$w) {
+            $cw=[Math]::Min($w,2*$h)
+            $ch=[Math]::Min($h,2*$w)
+            $graph['19']=@{class_type='ImageCrop';inputs=@{image=@('8',0);width=$cw;height=$ch;x=[int][Math]::Floor(($w-$cw)/2);y=[int][Math]::Floor(($h-$ch)/2)}}
+            $graph.'18'.inputs.image=@('19',0)
+        }
         $graph.'10'.inputs.length = $p.frames
         if ($p.decoder -eq 'full') { $graph['6'] = @{class_type='VAEDecode';inputs=@{samples=@('5',0);vae=@('3',0)}} }
         return $graph
@@ -80,26 +106,41 @@ function Assert-OllamaFree([switch]$AllowOffline) {
     if ($AllowOffline -and !(Test-ListeningPort ([uri]$endpoints.Ollama).Port)) { return }
     $models = Read-LocalApi "$($endpoints.Ollama)/api/ps" 10
     if ($models.models -isnot [array]) { throw '無法確認 Ollama 使用狀態。' }
-    # 包含別名及其他專案的模型一律不卸載。
-    foreach ($m in $models.models) {
-        if ($null -eq $m.size_vram -or $m.size_vram -gt 0 -or $m.name -eq $promptModel) {
-            throw 'Ollama 已載入模型，為保護其他工作已暫停。請等模型閒置釋放後再試。'
-        }
-    }
+    if ($models.models.Count) { throw 'Ollama 尚有模型佔用記憶體，請等待釋放。' }
 }
 
 function Release-ComfyModels {
     $base = $endpoints.ComfyUI
     Assert-IdleQueue
     $null = Send-LocalJson "$base/free" @{unload_models=$true;free_memory=$true}
+    # /free 只設定旗標，等工作執行緒處理後連續兩次確認，避免在卸載途中切換。
+    $stable=0
     for ($i=0;$i -lt 60;$i++) {
         Start-Sleep -Milliseconds 500
         Assert-IdleQueue
         $stats = Read-LocalApi "$base/system_stats" 10
         $gpu = $stats.devices | Where-Object type -eq cuda | Select-Object -First 1
-        if ($null -ne $gpu.torch_vram_total -and $gpu.torch_vram_total -le 134217728) { break }
+        if ($null -ne $gpu.torch_vram_total -and $gpu.torch_vram_total -le 134217728) {
+            if (++$stable -ge 2) { break }
+        } else { $stable=0 }
     }
     if ($i -eq 60) { throw 'ComfyUI 尚未釋放顯存，請稍後再試。' }
+}
+
+# 每個背景工作使用獨立 runspace，僅在同一工作室執行期間共用最後成功的提交編號。
+function Test-SameModel($cache,$p) {
+    if (!$cache.job) { return $false }
+    try {
+        $latest=Read-LocalApi "$($endpoints.ComfyUI)/history?max_items=1" 10
+        $entry=$latest.($cache.job)
+        if (!$entry.status.completed -or $entry.prompt[1] -ne $cache.job) { return $false }
+        $graph=$entry.prompt[2]
+        if ($p.video) {
+            return $graph.'1'.inputs.unet_name -eq 'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors' -and
+                   $graph.'15'.inputs.unet_name -eq 'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors'
+        }
+        return $graph.'1'.inputs.unet_name -in 'qwen_image_2.1_int8_convrot.safetensors','NQA_V1_fp16.safetensors'
+    } catch { return $false }
 }
 
 function Get-EnglishPrompt($p,$state) {
@@ -117,15 +158,26 @@ function Get-EnglishPrompt($p,$state) {
     if ($p.video -and $p.source) {
         $instruction = 'Write an English motion-only prompt for image-to-video. The image already establishes the first frame. State one primary subject action with clear direction and modest extent, then the requested camera behavior. Use only a short subject identifier. Do not restate appearance, clothing, colors, background, composition or lighting. Do not add people, objects, effects, scene cuts, actions or camera movements not requested. Never invent duration, resolution, FPS or audio. Output only the prompt, at most 70 words.'
     } elseif ($p.video) {
-        $instruction = 'Write a concise English text-to-video prompt with the given subject, scene, one primary action and camera framing or motion. Keep unspecified details neutral. Do not invent people, objects, effects or extra actions. Output only the prompt.'
+        $instruction = 'Return a JSON object with two short English strings. still: one static first frame with the requested subject, appearance, setting and initial position before the action, no motion. motion: only the requested action, direction and camera behavior, no repeated appearance or scenery. Never invent people, objects, effects or actions.'
     }
-    $reply = Send-LocalJson "$ollama/api/chat" @{
+    $chat = @{
         model=$promptModel; stream=$false; keep_alive=0
         messages=@(@{role='system';content=$instruction},@{role='user';content=$p.prompt})
         options=@{temperature=0.2;num_predict=400;num_ctx=2048}
-    } 240
+    }
+    $relay=$p.video -and !$p.source
+    if ($relay) {
+        $chat.format=@{type='object';required=@('still','motion');properties=@{still=@{type='string'};motion=@{type='string'}}}
+    }
+    $reply=Send-LocalJson "$ollama/api/chat" $chat 240
     $text = ([string]$reply.message.content).Trim()
     if (!$reply.done -or !$text -or $text.Length -gt 8000) { throw 'Ollama 沒有傳回完整提示詞。' }
+    if ($relay) {
+        $text=$text | ConvertFrom-Json -AsHashtable
+        foreach ($key in 'still','motion') {
+            if ($text[$key] -isnot [string] -or !$text[$key].Trim()) { throw '第一格或動作提示詞不完整。' }
+        }
+    }
     $state.step = '切換模型'
     for ($i=0;$i -lt 40;$i++) {
         try { Assert-OllamaFree; return $text } catch { Start-Sleep -Milliseconds 500 }
@@ -163,9 +215,48 @@ function Wait-Image($jobId,$state) {
     }
 }
 
-function Invoke-ImageTask($root,$config,$p,$state) {
+function Invoke-ImageTask($root,$config,$p,$state,$cache=@{}) {
     $ErrorActionPreference='Stop'
     $promptModel = 'huihui_ai/qwen3-vl-abliterated:4b-instruct'
+    try {
+        Assert-Settings $p
+        $relay=$p.video -and !$p.source
+        if ($relay) { $state.phase='1/2 生成第一格' }
+        Assert-IdleQueue
+        $needsChat=$relay -or (!$p.final.Trim() -and $p.translate)
+        if ($needsChat -or !(Test-SameModel $cache $p)) {
+            $cache.job=$null
+            Release-ComfyModels
+        }
+        if ($needsChat) {
+            try { $translated=Get-EnglishPrompt $p $state }
+            catch { $state.retry=$true; throw }
+            if ($relay) {
+                $first=@{prompt=$p.prompt;final=$translated.still;private=$p.private;source='';seed=$p.seed
+                    resolution=512;steps=20;base='qwen21';decoder='full';translate=$true;lora=$false;strength=1}
+                Invoke-GraphTask $root $config $first $state $cache
+                if ($state.error) { return }
+                $p.source=$state.result
+                $state.first=$p.source
+                $state.result=$null
+                $p.final=$translated.motion
+                $state.motion=$p.final
+                $state.phase='2/2 生成影片'
+                $state.step='切換模型'
+                $cache.job=$null
+                Release-ComfyModels
+            } else { $p.final=$translated }
+        } elseif (!$p.final.Trim()) { $p.final=$p.prompt.Trim() }
+        Invoke-GraphTask $root $config $p $state $cache
+    } catch {
+        $state.step='失敗'
+        $state.error=if ($_.Exception -is [Management.Automation.RuntimeException] -and $_.Exception.Message -match '[一-龥]') { $_.Exception.Message } else { '無法整理提示詞或確認模型狀態，請檢查本機服務。' }
+        if ($state.debug) { Write-Host $_.Exception.Message $_.ScriptStackTrace }
+    } finally { $state.finished=[datetimeoffset]::Now.ToUnixTimeMilliseconds() }
+}
+
+function Invoke-GraphTask($root,$config,$p,$state,$cache) {
+    $ErrorActionPreference='Stop'
     $base = $endpoints.ComfyUI
     $dir = Join-Path $config.comfy.dir 'ComfyUI'
     $jobId = [guid]::NewGuid().ToString()
@@ -180,14 +271,13 @@ function Invoke-ImageTask($root,$config,$p,$state) {
             $source = Read-Work $root $p.source
             if ($source.kind -eq 'videos') { throw '請使用影片的起始圖。' }
             $p.private = $p.private -or $source.private
+            $picture = Read-Picture $root $source
+            Test-PictureBytes $picture $source.ext
             $imageName = "LocalStudio-$jobId.$($source.ext)"
         }
-        $graph = New-ImageGraph $p $jobId $imageName
+        $graph = New-ImageGraph $p $jobId $imageName $picture
         $info = Read-LocalApi "$base/object_info" 60
         if ($p.video) {
-            if (!$p.source -and !$info.Wan22ImageToVideoLatent.input.optional.start_image) {
-                throw '目前 ComfyUI 不支援省略起始圖，已停止文字生影片。'
-            }
             $python=Join-Path $config.comfy.dir $config.comfy.exe
             & $python -B -s -c 'import av; assert hasattr(av.container.OutputContainer, "add_stream_from_template")' 2>$null
             if ($LASTEXITCODE) { throw '找不到支援無損封裝的內建 PyAV，已停止影片任務。' }
@@ -205,23 +295,14 @@ function Invoke-ImageTask($root,$config,$p,$state) {
                 if ($name -notin $choices) { throw "缺少 $name，請放入 $dir\models\$($folders[$key])\" }
             }
         }
-        Release-ComfyModels
-        if (!$p.final.Trim()) {
-            if ($p.translate) {
-                try { $p.final = Get-EnglishPrompt $p $state }
-                catch { $state.retry=$true; $failure='Ollama 整理失敗，請確認服務及模型。'; throw }
-            } else { $p.final = $p.prompt.Trim() }
-        }
-        $graph = New-ImageGraph $p $jobId $imageName
         Assert-OllamaFree -AllowOffline
         Assert-IdleQueue
         if ($imageName) {
             # 本機以不覆寫方式放入專屬檔案，避免上傳端重新命名。
             $inputPath = Join-Path "$dir\input" $imageName
-            $picture = Read-Picture $root $source
-            Test-PictureBytes $picture $source.ext
             Write-Verified $inputPath $picture
         }
+        $cache.job=$null
         $state.step='排隊'
         $failure="任務 $jobId 狀態不明，請先檢查 ComfyUI，未自動重送。"
         try {
@@ -232,6 +313,7 @@ function Invoke-ImageTask($root,$config,$p,$state) {
         }
         if ($reply.prompt_id -and $reply.prompt_id -ne $jobId) { throw 'ComfyUI 回傳的任務編號不符，已停止且未重送。' }
         $file = Wait-Image $jobId $state
+        $cache.job=$jobId
         $state.step='存檔'
         $failure='存檔失敗，原檔保留在 ComfyUI，請檢查作品資料夾權限與空間。'
         $ext = if ($p.video) { 'mp4' } else { 'png' }
@@ -241,6 +323,9 @@ function Invoke-ImageTask($root,$config,$p,$state) {
         $item=@{id=New-WorkId;kind='images';ext=$ext;private=$p.private;settings=$p;source=$p.source}
         if ($p.video) {
             $item.kind='videos'
+            $item.model='wan22-i2v-14b'
+            $item.width=$graph.'10'.inputs.width
+            $item.height=$graph.'10'.inputs.height
             Save-Video $root $item $outputPath $python
         } else { Save-Work $root $item ([IO.File]::ReadAllBytes($outputPath)) }
         $state.result=$item.id
@@ -253,5 +338,5 @@ function Invoke-ImageTask($root,$config,$p,$state) {
         $state.step='失敗'
         $state.error = if ($_.Exception -is [Management.Automation.RuntimeException] -and $_.Exception.Message -match '[一-龥]') { $_.Exception.Message } else { $failure }
         if ($state.debug) { Write-Host $_.Exception.Message $_.ScriptStackTrace }
-    } finally { $state.finished=[datetimeoffset]::Now.ToUnixTimeMilliseconds() }
+    }
 }

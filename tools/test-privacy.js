@@ -10,20 +10,20 @@ function openStudio(fetch = async()=>({ok:true, json:async()=>({items:[]}), blob
   const elements = new Map();
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
-      checked:true, value:'', children:[], classList:{toggle(){}},setAttribute(key,value){this[key]=value;},
+      checked:true, value:'', children:[], options:[], selectedOptions:[], classList:{toggle(){}},setAttribute(key,value){this[key]=value;},
       removeAttribute(key){delete this[key];}, replaceChildren(){}, focus(){}
     });
     return elements.get(id);
   }
   const context = vm.createContext({
     document:{getElementById:get, querySelector:()=>({content:'test'}), querySelectorAll:()=>[]},
-    window:{}, sessionStorage:{getItem:()=>null},
+    window:{}, sessionStorage:{getItem:()=>null,removeItem(){}},
     IntersectionObserver:class {disconnect(){}},
     URL:{createObjectURL:()=> 'blob:test', revokeObjectURL(){}},
     fetch
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../studio.js'),'utf8'),context);
-  return {get, api:context.api, select:context.select, request:context.request};
+  return {get, track:context.track, api:context.api, select:context.select, request:context.request};
 }
 
 test('縮圖和原圖以 Blob 讀取，歷史與錯誤仍以 JSON 解析',async()=>{
@@ -85,15 +85,24 @@ test('四種生成動作、置中裁切預覽及影片重做',async()=>{
   Object.assign(get('canvas'),{clientWidth:500,clientHeight:500});
   get('crop').style={};
   get('picture').onload();
-  assert.equal(get('crop').style.width,'375px');
+  assert.equal(get('crop').hidden,true);
+  get('picture').naturalWidth=1500;
+  get('picture').onload();
+  assert.equal(get('crop').style.width,'400px');
+  assert.equal(get('crop').style.height,'200px');
   assert.equal(get('crop').hidden,false);
   get('frames').value='49';
-  get('videoResolution').value='512';
+  get('videoResolution').value='480';
   assert.equal(request().frames,49);
+  assert.equal(request().steps,4);
   assert.equal(request().translate,true);
+  get('motionEnglish').checked=false;
+  assert.equal(request().translate,false);
   const clip={id:'clip',kind:'videos',private:true,source:'photo',settings:{seed:123,decoder:'full',frames:49,resolution:512,steps:20}};
   await select(clip);
   assert.equal(get('movie').hidden,false);
+  assert.match(get('movieInfo').textContent,/舊模型/);
+  assert.equal(get('videoResolution').value,480);
   assert.equal(get('submit').textContent,'調整後重新產生');
   assert.equal(get('seed').disabled,true);
   assert.equal(get('secret').checked,true);
@@ -103,6 +112,9 @@ test('四種生成動作、置中裁切預覽及影片重做',async()=>{
   assert.equal(get('submit').textContent,'改這張圖');
   assert.equal(request().source,'photo');
   assert.equal(get('secret').checked,true);
+  await select({...clip,model:'wan22-i2v-14b',width:624,height:368,settings:{...clip.settings,steps:4,resolution:480}});
+  assert.match(get('movieInfo').textContent,/624 × 368 · 49 影格 · 16 FPS/);
+  assert.equal(request().translate,false);
   await select({...clip, source:'',private:false});
   assert.equal(get('back').hidden,true);
   assert.equal(get('secret').checked,false);
@@ -117,4 +129,39 @@ test('載入改圖作品會還原英文整理選項',async()=>{
     await get('reuse').onclick();
     assert.equal(get('translate').checked,translate);
   }
+});
+
+test('自動接力失敗後可直接以私人第一格重做影片',async()=>{
+  const firstItem={id:'still',kind:'images',private:true,settings:{seed:123,prompt:'測試'}};
+  const {get,track,request}=openStudio(async url=>({
+    ok:true,blob:async()=>({}),
+    json:async()=>url.endsWith('/progress')
+      ?{firstItem,busy:false,started:1,finished:2,error:'影片失敗',motion:'Pan right.'}
+      :{items:[]}
+  }));
+  await track('mock');
+  assert.match(get('notice').textContent,/第一格已保留/);
+  assert.equal(get('submit').textContent,'讓這張圖動起來');
+  assert.equal(request().source,'still');
+  assert.equal(request().seed,123);
+  assert.equal(request().private,true);
+  assert.equal(request().prompt,'Pan right.');
+  assert.equal(request().translate,false);
+});
+
+test('640 尺寸切換至支援的 33 影格',()=>{
+  const {get}=openStudio();
+  const options=[{value:'33'},{value:'49'},{value:'81'}];
+  Object.assign(get('frames'),{options,selectedOptions:[options[1]],value:'49'});
+  get('videoResolution').value='640';
+  get('videoResolution').onchange();
+  assert.equal(get('frames').value,'33');
+  assert.equal(options[1].disabled,true);
+  get('videoResolution').value='480';
+  get('videoResolution').onchange();
+  assert.equal(options[1].disabled,false);
+  assert.equal(options[2].disabled,false);
+  get('videoResolution').value='384';
+  get('videoResolution').onchange();
+  assert.equal(options[2].disabled,true);
 });

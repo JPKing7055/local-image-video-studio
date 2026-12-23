@@ -9,6 +9,13 @@ const defaults={steps:20,seed:'',decoder:'full'};
 const formState=[{...defaults},{...defaults}];
 const isMovie=()=>current?.kind==='videos';
 
+const legacy=item=>item?.kind==='videos' && item.model!=='wan22-i2v-14b';
+function movieSummary(item) {
+  const s=item.settings;
+  const size=(item.width||s.resolution)+' × '+(item.height||s.resolution);
+  return (legacy(item)?'舊模型':'Wan 14B Turbo')+' · '+size+' · '+s.frames+' 影格 · '+(legacy(item)?24:16)+' FPS';
+}
+
 function setMode(video) {
   if(videoMode===video) return;
   for(const key of Object.keys(defaults)) {
@@ -23,10 +30,11 @@ function setMode(video) {
 function previewCrop() {
   const img=$('picture'), box=$('canvas');
   const w=img.naturalWidth, h=img.naturalHeight;
-  $('crop').hidden=!videoMode||!current||isMovie()||!w||!h||w===h;
+  $('crop').hidden=!videoMode||!current||isMovie()||!w||!h||(w<=2*h&&h<=2*w);
   if(!$('crop').hidden) {
-    const side=Math.min(w,h)*Math.min(box.clientWidth/w,box.clientHeight/h);
-    $('crop').style.width=side+'px';
+    const scale=Math.min(box.clientWidth/w,box.clientHeight/h);
+    $('crop').style.width=Math.min(w,2*h)*scale+'px';
+    $('crop').style.height=Math.min(h,2*w)*scale+'px';
   }
 }
 $('picture').onload=previewCrop;
@@ -47,6 +55,16 @@ function tell(text='',error=false) {
 function report(err) {
   tell(err instanceof TypeError ? '連線中斷，請確認工作室仍在執行。' : err.message,true);
 }
+function syncVideoOptions() {
+  const size=Number($('videoResolution').value);
+  const frames=$('frames');
+  for(const option of frames.options) {
+    option.disabled=(size===640 && option.value!=='33') || (option.value==='81' && size!==480);
+  }
+  if(frames.selectedOptions[0]?.disabled) frames.value='33';
+}
+$('videoResolution').onchange=syncVideoOptions;
+
 function update() {
   const movie=isMovie(), edit=Boolean(current)&&!movie;
   const withSource=movie?Boolean(current.source):edit;
@@ -64,15 +82,19 @@ function update() {
   $('clear').textContent=movie?'移除目前影片 ×':'移除目前圖片 ×';
   $('empty').hidden=Boolean(current);
   $('emptyTitle').textContent=videoMode?'想拍什麼？':'想畫什麼？';
-  $('emptyText').textContent=videoMode?'描述影片內容，或加入一張圖片作為第一格。':'在下方輸入描述生圖，或拖入、貼上圖片開始修改。';
+  $('emptyText').textContent=videoMode?'輸入描述後會先生成第一格並存入歷史，再讓它動起來。也可直接加入圖片。':'在下方輸入描述生圖，或拖入、貼上圖片開始修改。';
   $('tag').hidden=!current?.private;
   $('privacy').textContent=$('secret').checked?'私人已開啟':'私人已關閉';
   $('reuse').hidden=movie||!current?.settings;
   $('record').hidden=!current?.settings;
   const s=current?.settings;
-  $('description').textContent=s ? [s.final,s.resolution+' 像素 · '+s.steps+' 步 · 種子 '+s.seed,
-    (s.decoder==='tiled'?'分塊解碼':'完整解碼')+' · '+(movie?s.frames+' 影格 · 24 FPS':s.base==='qwen21'?'Qwen-Image 2.1':'NQA V1')+(s.lora?' · LoRA 強度 '+s.strength:'')].join('\n') : '';
+  $('description').textContent=s ? [s.final,(movie?'':s.resolution+' 像素 · ')+s.steps+' 步 · 種子 '+s.seed,
+    (s.decoder==='tiled'?'分塊解碼':'完整解碼')+' · '+(movie?movieSummary(current):s.base==='qwen21'?'Qwen-Image 2.1':'NQA V1')+(s.lora?' · LoRA 強度 '+s.strength:'')].join('\n') : '';
   $('translateLabel').hidden=videoMode||!edit;
+  $('stepsLabel').hidden=videoMode;
+  $('turbo').hidden=!videoMode;
+  $('motionLabel').hidden=!videoMode||!withSource;
+  $('finalLabel').hidden=videoMode&&!withSource;
   $('movieSize').hidden=$('duration').hidden=!videoMode;
   for(const id of ['imageSize','modelLabel','loraLabel','strengthLabel']) $(id).hidden=videoMode;
   for (const control of document.querySelectorAll('form input,form textarea,form select,form button,#choose,#clear,#show,#history button,#retry button')) control.disabled=busy;
@@ -81,6 +103,8 @@ function update() {
   $('strength').disabled=busy||videoMode||!edit||!$('lora').value;
   $('back').disabled=busy;
   for(const id of ['videoResolution','frames','steps','decoder','seed']) $(id).disabled=busy||movie;
+  $('steps').disabled=busy||videoMode;
+  if(videoMode) syncVideoOptions();
   previewCrop();
   for(const btn of $('history').children) btn.classList.toggle('selected',btn.dataset.id===current?.id);
 }
@@ -98,8 +122,8 @@ async function select(item) {
     $('secret').checked=previousPrivacy;
     Object.assign(formState[1],defaults);
     for(const key of Object.keys(defaults)) $(key).value=formState[1][key];
-    $('videoResolution').value=512;
-    $('frames').value=49;
+    $('videoResolution').value=480;
+    $('frames').value=33;
   }
   if(movie) setMode(true);
   if(blob) $(movie?'movie':'picture').src=URL.createObjectURL(blob);
@@ -108,12 +132,13 @@ async function select(item) {
     previousPrivacy=$('secret').checked||item.private;
     $('secret').checked=item.private;
     const s=item.settings;
-    $('videoResolution').value=s.resolution;
-    for(const key of ['steps','decoder','frames']) $(key).value=s[key];
+    $('videoResolution').value=legacy(item)?480:s.resolution;
+    $('frames').value=legacy(item)?33:s.frames;
+    $('decoder').value=legacy(item)?'full':s.decoder;
     $('seed').value=s.seed;
     $('download').href=$('movie').src;
     $('download').download=item.id+'.mp4';
-    $('movieInfo').textContent=s.resolution+' × '+s.resolution+' · '+s.frames+' 影格 · 24 FPS · 種子 '+s.seed;
+    $('movieInfo').textContent=movieSummary(item)+' · 種子 '+s.seed+(legacy(item)?' · 重做改用 14B'+(item.source?'':' 自動接力'):'');
   } else if(item?.private) $('secret').checked=true;
   $('prompt').value=$('final').value='';
   if(!movie) $('seed').value='';
@@ -152,6 +177,7 @@ async function historyList() {
     btn.onclick=()=>select(item).catch(report);
     img.alt=item.kind==='videos'?'影片':item.kind==='imports'?'匯入原圖':item.source?'改圖':'文字生圖';
     if(item.kind==='videos') btn.classList.add('film');
+    if(legacy(item)) btn.classList.add('legacy');
     btn.title=item.settings?.prompt||img.alt;
     const time=new Date(item.created).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
     btn.append(img,(item.private?'私人 · ':'')+time);
@@ -180,7 +206,7 @@ async function importFile(file) {
   finally { busy=false; update(); }
 }
 function request() {
-  if(isMovie()) return {revision:current.id,prompt:$('prompt').value.trim(),final:$('final').value.trim()};
+  if(isMovie()) return {revision:current.id,translate:$('motionEnglish').checked,prompt:$('prompt').value.trim(),final:$('final').value.trim()};
   const data={
     source:current?.id||'',private:$('secret').checked,prompt:$('prompt').value.trim(),
     final:$('final').value.trim(),translate:!current||$('translate').checked,lora:Boolean(current&&$('lora').value)
@@ -188,7 +214,7 @@ function request() {
   for(const key of settings) data[key]=['decoder','base'].includes(key)?$(key).value:Number($(key).value);
   if(!$('seed').value) data.seed=null;
   if(videoMode) Object.assign(data,{video:true,frames:Number($('frames').value),
-    resolution:Number($('videoResolution').value),translate:true,lora:false,base:'qwen21',strength:1});
+    resolution:Number($('videoResolution').value),steps:4,translate:!current||$('motionEnglish').checked,lora:false,base:'qwen21',strength:1});
   return data;
 }
 async function track(token) {
@@ -198,12 +224,21 @@ async function track(token) {
       const state=await api('progress',{token});
       if(!state.started) { tell(state.busy?'另一個任務正在執行。':'請查看歷史確認結果。'); break; }
       const elapsed=Math.max(0,Math.floor(((state.finished||Date.now())-state.started)/1000));
-      const status=state.step+' · '+Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒';
+      const status=(state.phase?state.phase+' · ':'')+state.step+' · '+Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒';
       tell(status);
       if(!state.busy) {
         sessionStorage.removeItem(session);
         if(state.error) {
-          tell(state.error,true);
+          if(state.firstItem) {
+            await select(state.firstItem);
+            setMode(true);
+            $('seed').value=state.firstItem.settings.seed;
+            $('prompt').value=state.motion;
+            $('motionEnglish').checked=false;
+            await historyList();
+          }
+          tell((state.firstItem?'第一格已保留，可直接重做影片。':'')+state.error,true);
+          $('original').hidden=Boolean(lastRequest?.video&&!lastRequest.source || lastRequest?.revision&&!current?.source);
           $('retry').hidden=!(state.retry&&lastRequest);
         } else if(state.item) {
           await select(state.item);
@@ -218,7 +253,7 @@ async function track(token) {
 }
 async function generate(data) {
   if(busy) return;
-  if(!data.prompt) return tell('請輸入圖片描述。',true);
+  if(!data.prompt) return tell(videoMode?'請輸入影片描述。':'請輸入圖片描述。',true);
   busy=true; update(); $('retry').hidden=true;
   lastRequest=data;
   tell('準備中…');
@@ -284,6 +319,7 @@ document.onpaste=e=>{
   if(file){e.preventDefault();importFile(file);}
 };
 window.onbeforeunload=e=>{if(busy){e.preventDefault();e.returnValue=true;}};
+$('motionEnglish').checked=true;
 $('show').checked=$('secret').checked=false;
 update();
 historyList().catch(report);

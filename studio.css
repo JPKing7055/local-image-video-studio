@@ -65,12 +65,13 @@ body.drag #canvas{outline:3px dashed var(--green)}
 #movieTools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-top:10px;font-size:13px;color:var(--soft)}
 #movieTools button{font-size:13px;padding:5px 9px}
 #download{margin-left:auto}
-#crop{position:absolute;aspect-ratio:1;box-shadow:0 0 0 9999px #152822a3;outline:2px dashed white;pointer-events:none;display:grid;align-items:end;justify-content:center}
+#crop{position:absolute;box-shadow:0 0 0 9999px #152822a3;outline:2px dashed white;pointer-events:none;display:grid;align-items:end;justify-content:center}
 #crop span{font-size:13px;background:#122d26d9;color:#fff;margin:8px;padding:4px 10px;border-radius:8px;white-space:nowrap}
 .controls{flex-wrap:wrap}
 .formats{display:flex;gap:2px;padding:3px;background:#edf2ef;border-radius:11px}
 .formats button{background:transparent;border:none;color:var(--soft);padding:6px 12px;font-size:14px;border-radius:8px}
 .formats [aria-pressed=true]{background:white;color:var(--green);box-shadow:0 1px 4px #173f3229}
 #history .film{position:relative}
+.film.legacy:after{content:'▶ 舊模型'}
 .film:after{content:"▶ 影片";position:absolute;top:7px;left:7px;background:#162824db;color:white;font-weight:bold;padding:2px 7px;font-size:11px;border-radius:6px}
 @media(max-width:600px){.formats button{padding:6px 8px}#submit{flex:1 0 auto}.bar{gap:6px}.bar h2{font-size:15px}#clear{padding:4px;font-size:13px}}

@@ -85,8 +85,8 @@ function Start-LocalService($name, $config, $owned) {
 }
 
 function Get-Workflows($nodes, $dir) {
-    $files = [ordered]@{'文字生圖'='qwen-image21-text'; '改圖'='qwen-image21-edit'; '圖片轉影片'='wan22-i2v'; '文字生影片'='wan22-t2v'}
-    $folders = @{unet_name='diffusion_models'; clip_name='text_encoders'; vae_name='vae'}
+    $files = [ordered]@{'文字生圖'='qwen-image21-text'; '改圖'='qwen-image21-edit'; '圖片轉影片（Wan 14B Turbo）'='wan22-i2v'}
+    $folders = @{unet_name='diffusion_models'; clip_name='text_encoders'; vae_name='vae'; lora_name='loras'}
     foreach ($label in $files.Keys) {
         $file = "$PSScriptRoot\workflows\comfyui\$($files[$label]).api.json"
         try { $graph = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable }
@@ -105,9 +105,6 @@ function Get-Workflows($nodes, $dir) {
                     "找不到 $model，請放入 $dir\ComfyUI\models\$($folders[$key])\"
                 }
             }
-        }
-        if ($label -eq '文字生影片' -and !$nodes.Wan22ImageToVideoLatent.input.optional.start_image) {
-            $missing = @($missing) + '此版本不支援省略起始圖，無法文字生影片。'
         }
         [pscustomobject]@{ Name=$label; Missing=@($missing | Sort-Object -Unique) }
     }

@@ -22,21 +22,23 @@ class TestVideo(unittest.TestCase):
             source, target, poster = [Path(folder) / name for name in ("raw.mp4", "clean.mp4", "poster.png")]
             with av.open(source, "w", options={"movflags": "use_metadata_tags"}) as out:
                 out.metadata.update({"prompt": "studio-example-prompt", "workflow": "studio-example-workflow"})
-                stream = out.add_stream("libx264", rate=24)
-                stream.width = stream.height = 64
+                stream = out.add_stream("libx264", rate=16)
+                stream.width, stream.height = 96, 64
                 stream.pix_fmt = "yuv420p"
                 for n in range(49):
-                    pixels = np.full((64, 64, 3), n * 4, dtype=np.uint8)
+                    pixels = np.full((64, 96, 3), n * 4, dtype=np.uint8)
                     out.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
                 out.mux(stream.encode())
-            clean(source, target, poster, 64, 49)
+            clean(source, target, poster, 96, 64, 49)
             self.assertTrue(poster.exists())
             for tag in [b"studio-example-prompt", b"studio-example-workflow"]:
                 self.assertIn(tag, source.read_bytes())
                 self.assertNotIn(tag, target.read_bytes())
             self.assertEqual(packets(source), packets(target))
             with self.assertRaisesRegex(ValueError, "影格數"):
-                clean(source, target, poster, 64, 73)
+                clean(source, target, poster, 96, 64, 73)
+            with self.assertRaisesRegex(ValueError, "時間軸"):
+                clean(source, target, poster, 64, 96, 49)
             self.assertTrue(source.exists())
 
 

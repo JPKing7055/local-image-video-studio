@@ -97,7 +97,7 @@ try {
         $test = $client.GetStringAsync("${studioUrl}status")
         if (!$pending.Wait(10000)) { throw '狀態頁連線逾時，請檢查 8795。' }
         Show-Studio $pending.Result
-        if ($test.Result -notmatch '本機圖影工作室' -or ($test.Result -split "data-ok='True'").Count -ne 7) {
+        if ($test.Result -notmatch '本機圖影工作室' -or ($test.Result -split "data-ok='True'").Count -ne 6) {
             throw '狀態頁檢查未通過，請確認服務和模型。'
         }
         Write-Host '狀態頁檢查通過。'

@@ -6,11 +6,11 @@ from fractions import Fraction
 import av
 
 
-def inspect_frames(path, size, count, poster=None):
+def inspect_frames(path, width, height, count, poster=None):
     digest = hashlib.sha256()
     with av.open(path, format="mp4") as container:
         stream = container.streams.video[0]
-        if stream.codec_context.name != "h264" or stream.average_rate != 24:
+        if stream.codec_context.name != "h264" or stream.average_rate != 16:
             raise ValueError("影片編碼或幀率不符")
         if poster:
             for tags in (container.metadata, stream.metadata):
@@ -20,19 +20,21 @@ def inspect_frames(path, size, count, poster=None):
                     raise ValueError("影片仍有附加資訊")
         frames = 0
         for frame in container.decode(stream):
-            if (frame.is_corrupt or (frame.width, frame.height) != (size, size)
-                    or frame.pts * frame.time_base != Fraction(frames, 24)):
+            if (frame.is_corrupt or (frame.width, frame.height) != (width, height)
+                    or frame.pts * frame.time_base != Fraction(frames, 16)):
                 raise ValueError("影片損壞或時間軸異常")
             digest.update(frame.to_ndarray(format="rgb24").tobytes())
             if poster and not frames:
-                frame.to_image().resize((240, 240)).save(poster, format="PNG")
+                image = frame.to_image()
+                image.thumbnail((240, 240))
+                image.save(poster, format="PNG")
             frames += 1
         if frames != count:
             raise ValueError("影格數不符")
     return digest.digest()
 
 
-def clean(source, target, poster, size, count):
+def clean(source, target, poster, width, height, count):
     with av.open(source, format="mp4") as src, av.open(target, "w", format="mp4") as dst:
         video = src.streams.video[0]
         out = dst.add_stream_from_template(video)
@@ -42,9 +44,9 @@ def clean(source, target, poster, size, count):
             if packet.dts is not None:
                 packet.stream = out
                 dst.mux(packet)
-    if inspect_frames(source, size, count) != inspect_frames(target, size, count, poster):
+    if inspect_frames(source, width, height, count) != inspect_frames(target, width, height, count, poster):
         raise ValueError("影片畫面不一致")
 
 
 if __name__ == "__main__":
-    clean(*sys.argv[1:4], int(sys.argv[4]), int(sys.argv[5]))
+    clean(*sys.argv[1:4], *map(int, sys.argv[4:7]))

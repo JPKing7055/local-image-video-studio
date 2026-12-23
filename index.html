@@ -58,11 +58,13 @@
     </div>
     <div id="options" hidden>
       <details class="wide" id="record" hidden><summary>查看目前作品的最終提示詞與設定</summary><p id="description"></p></details>
-      <label class="wide">最終提示詞（留白依預設處理，填寫後直接送出）<textarea id="final" rows="2" maxlength="8000"></textarea></label>
+      <label class="wide" id="finalLabel">最終提示詞（留白依預設處理，填寫後直接送出）<textarea id="final" rows="2" maxlength="8000"></textarea></label>
       <label id="imageSize">尺寸<select id="resolution"><option>512</option><option>768</option></select></label>
-      <label id="movieSize" hidden>影片尺寸<select id="videoResolution"><option>512</option><option>384</option></select></label>
-      <label id="duration" hidden>影格數（24 FPS）<select id="frames"><option value="49">49（約 2 秒）</option><option value="73">73（約 3 秒）</option><option value="121">121（約 5 秒）</option></select></label>
-      <label>步數<input id="steps" type="number" min="4" max="40" value="20" required></label>
+      <label id="movieSize" hidden>影片尺寸（等面積）<select id="videoResolution"><option>480</option><option>384</option><option value="640">640（較慢，限 33 影格）</option></select></label>
+      <label id="duration" hidden>影格數（16 FPS）<select id="frames"><option value="33">33（約 2 秒）</option><option value="49">49（約 3 秒）</option><option value="81">81（約 5 秒，較慢，限 480）</option></select></label>
+      <label id="motionLabel" hidden><input type="checkbox" id="motionEnglish">影片先整理英文</label>
+      <span id="turbo" hidden>Wan 14B Turbo · 固定 4 步</span>
+      <label id="stepsLabel">步數<input id="steps" type="number" min="4" max="40" value="20" required></label>
       <label>種子<input id="seed" type="number" min="0" max="2147483647" placeholder="隨機"></label>
       <label>解碼方式<select id="decoder"><option value="full">完整</option><option value="tiled">分塊</option></select></label>
       <label id="modelLabel">底模<select id="base"><option value="qwen21">Qwen-Image 2.1</option><option value="nqa-v1">NQA V1</option></select></label>

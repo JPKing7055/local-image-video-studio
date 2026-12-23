@@ -2,7 +2,7 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "wan2.2_ti2v_5B_fp16.safetensors",
+      "unet_name": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
       "weight_dtype": "default"
     }
   },
@@ -11,13 +11,13 @@
     "inputs": {
       "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
       "type": "wan",
-      "device": "cpu"
+      "device": "default"
     }
   },
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "wan2.2_vae.safetensors"
+      "vae_name": "wan_2.1_vae.safetensors"
     }
   },
   "4": {
@@ -31,30 +31,33 @@
     }
   },
   "5": {
-    "class_type": "KSampler",
+    "class_type": "KSamplerAdvanced",
     "inputs": {
       "model": [
-        "12",
+        "17",
         0
       ],
       "positive": [
-        "4",
-        0
-      ],
-      "negative": [
-        "9",
-        0
-      ],
-      "latent_image": [
         "10",
         0
       ],
-      "seed": 1,
-      "steps": 20,
-      "cfg": 5,
-      "sampler_name": "uni_pc",
+      "negative": [
+        "10",
+        1
+      ],
+      "latent_image": [
+        "14",
+        0
+      ],
+      "noise_seed": 0,
+      "steps": 4,
+      "cfg": 1,
+      "sampler_name": "euler",
       "scheduler": "simple",
-      "denoise": 1
+      "start_at_step": 2,
+      "end_at_step": 4,
+      "add_noise": "disable",
+      "return_with_leftover_noise": "disable"
     }
   },
   "6": {
@@ -99,22 +102,30 @@
         "2",
         0
       ],
-      "text": "blurry, low quality, distorted, flicker, subtitles, watermark"
+      "text": ""
     }
   },
   "10": {
-    "class_type": "Wan22ImageToVideoLatent",
+    "class_type": "WanImageToVideo",
     "inputs": {
+      "positive": [
+        "4",
+        0
+      ],
+      "negative": [
+        "9",
+        0
+      ],
       "vae": [
         "3",
         0
       ],
-      "width": 512,
-      "height": 512,
-      "length": 49,
+      "width": 480,
+      "height": 480,
+      "length": 33,
       "batch_size": 1,
       "start_image": [
-        "8",
+        "18",
         0
       ]
     }
@@ -126,17 +137,99 @@
         "6",
         0
       ],
-      "fps": 24
+      "fps": 16
     }
   },
   "12": {
     "class_type": "ModelSamplingSD3",
     "inputs": {
       "model": [
+        "13",
+        0
+      ],
+      "shift": 5
+    }
+  },
+  "13": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
         "1",
         0
       ],
-      "shift": 8
+      "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "14": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "model": [
+        "12",
+        0
+      ],
+      "positive": [
+        "10",
+        0
+      ],
+      "negative": [
+        "10",
+        1
+      ],
+      "latent_image": [
+        "10",
+        2
+      ],
+      "noise_seed": 1,
+      "steps": 4,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "start_at_step": 0,
+      "end_at_step": 2,
+      "add_noise": "enable",
+      "return_with_leftover_noise": "enable"
+    }
+  },
+  "15": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "16": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "15",
+        0
+      ],
+      "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "17": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": [
+        "16",
+        0
+      ],
+      "shift": 5
+    }
+  },
+  "18": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "8",
+        0
+      ],
+      "width": 480,
+      "height": 480,
+      "upscale_method": "lanczos",
+      "crop": "disabled"
     }
   }
 }

@@ -18,7 +18,7 @@ foreach ($file in Get-ChildItem "$PSScriptRoot\workflows\comfyui\*.api.json") {
     foreach ($node in $graph.Values) {
         $type = $node.class_type
         if (!$nodes[$type]) { $nodes[$type] = @{input=@{required=@{}}} }
-        foreach ($key in 'unet_name','clip_name','vae_name') {
+        foreach ($key in 'unet_name','clip_name','vae_name','lora_name') {
             $model = $node.inputs[$key]
             if ($model) {
                 $fields = $nodes[$type].input.required
@@ -32,11 +32,13 @@ foreach ($file in Get-ChildItem "$PSScriptRoot\workflows\comfyui\*.api.json") {
     }
 }
 $flows = @(Get-Workflows $nodes 'D:\Demo')
-Assert-Result ($flows[3].Missing -match '省略起始圖') '節點未宣告選填時停用文字生影片'
-$nodes.Wan22ImageToVideoLatent.input.optional=@{start_image=@('IMAGE',@{})}
+Assert-Result ($flows.Count -eq 3 -and !$flows.Missing) '核對兩個圖片工作流及 14B 影片'
+$loras=$nodes.LoraLoaderModelOnly.input.required.lora_name
+$loras[0]=@($loras[0][0])
 $flows = @(Get-Workflows $nodes 'D:\Demo')
-Assert-Result ($flows.Count -eq 4 -and !$flows.Missing) '四個工作流皆可核對'
-$nodes.VAELoader.input.required.vae_name[0] = @('wan2.2_vae.safetensors')
+Assert-Result ($flows[2].Missing -match 'lightx2v.*loras') '缺少加速 LoRA 時標示位置'
+$loras[0]=@('wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors','wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors')
+$nodes.VAELoader.input.required.vae_name[0] = @('wan_2.1_vae.safetensors')
 $flows = @(Get-Workflows $nodes 'D:\Demo')
 Assert-Result ($flows[0].Missing[0] -like '*qwen_image_2.1_vae_bf16.safetensors*models\vae*' -and !$flows[2].Missing.Count) '缺少模型時列出檔名與位置'
 $nodes.Remove('LoadImage')

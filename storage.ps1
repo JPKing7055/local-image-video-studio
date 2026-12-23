@@ -124,7 +124,7 @@ function Save-Video($root,$item,$sourcePath,$python) {
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $temp = "$path.$([guid]::NewGuid()).tmp"
     try {
-        & $python -B -s "$PSScriptRoot\video.py" $sourcePath $temp "$temp.png" $item.settings.resolution $item.settings.frames 2>$null
+        & $python -B -s "$PSScriptRoot\video.py" $sourcePath $temp "$temp.png" $item.width $item.height $item.settings.frames 2>$null
         if ($LASTEXITCODE) { throw '影片封裝或逐格驗證失敗，原檔保留在 ComfyUI。' }
         $item.created = [datetimeoffset]::Now.ToUnixTimeMilliseconds()
         [IO.File]::Move($temp,$path)

@@ -2,6 +2,7 @@
 $sessionId = [guid]::NewGuid().ToString('N')
 $taskState = [hashtable]::Synchronized(@{})
 $worker = $null
+$modelCache = @{}
 
 function Update-Worker {
     if ($script:worker -and $script:pendingTask.IsCompleted) {
@@ -25,7 +26,13 @@ function Resolve-Settings($root,$settings) {
         $saved.private = $previous.private
         $saved.prompt = $settings.prompt
         $saved.final = $settings.final
-        $saved.translate = $true
+        $saved.translate = !$settings.Contains('translate') -or $settings.translate -eq $true
+        if ($previous.model -ne 'wan22-i2v-14b') {
+            $saved.steps=4
+            $saved.resolution=480
+            $saved.frames=33
+            $saved.decoder='full'
+        }
         $settings = $saved
     }
     Assert-Settings $settings
@@ -47,12 +54,12 @@ function Start-ImageWorker($settings) {
     })
     $run = [PowerShell]::Create()
     $null = $run.AddScript({
-        param($folder,$root,$config,$settings,$state)
+        param($folder,$root,$config,$settings,$state,$cache)
         $ErrorActionPreference='Stop'
         . "$folder\services.ps1"
         . "$folder\generation.ps1"
-        Invoke-ImageTask $root $config $settings $state
-    }.ToString()).AddArgument($PSScriptRoot).AddArgument($works).AddArgument($config).AddArgument($settings).AddArgument($taskState)
+        Invoke-ImageTask $root $config $settings $state $cache
+    }.ToString()).AddArgument($PSScriptRoot).AddArgument($works).AddArgument($config).AddArgument($settings).AddArgument($taskState).AddArgument($modelCache)
     $script:pendingTask=$run.BeginInvoke()
     $script:worker=$run
     return @{token=$taskState.token}
@@ -105,6 +112,7 @@ function Invoke-Api($route,$body,$response) {
                 return @{busy=[bool]$script:worker}
             }
             $snapshot=$taskState.Clone()
+            if ($snapshot.first) { $snapshot.firstItem=Read-Work $works $snapshot.first }
             if ($snapshot.result) { $snapshot.item=Read-Work $works $snapshot.result }
             $snapshot.busy=[bool]$script:worker
             return $snapshot

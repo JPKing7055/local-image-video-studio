@@ -22,6 +22,7 @@ function Read-LocalApi($url,$seconds) {
         '*/system_stats' {return @{devices=@(@{type='cuda';torch_vram_total=0})}}
         '*/object_info' {return $nodes}
         '*/queue' {return @{queue_running=@();queue_pending=@($pendingIds)}}
+        '*/history[?]max_items=1' { return $latestHistory }
         '*/history/*' {
             $id=$url.Split('/')[-1]
             if ($id -ne $submitted) {throw '任務編號不符'}
@@ -33,8 +34,12 @@ function Read-LocalApi($url,$seconds) {
     }
 }
 function Send-LocalJson($url,$body,$timeout) {
-    if ($url.EndsWith('/free')) {return}
+    if ($url.EndsWith('/free')) { $script:releases++; return }
     if ($url.EndsWith('/api/chat')) {
+        if ($body.format) {
+            $script:relayCalls++
+            return @{done=$true;message=@{content='{"still":"a red apple","motion":"slow zoom in"}'}}
+        }
         if ($failChat) {throw '整理失敗'}
         Assert-True ($body.keep_alive -eq 0) '提示詞模型用完即釋放'
         return @{done=$true;message=@{content='a red apple'}}
@@ -159,20 +164,39 @@ try {
     $req.Headers.Origin='https://other.invalid'
     Assert-Rejected {Read-JsonRequest $req} '拒絕其他網站'
     $req.InputStream.Dispose()
-    $video=@{video=$true;frames=49;resolution=512;seed=123;steps=20;decoder='full';base='qwen21';
+    $video=@{video=$true;frames=49;resolution=480;seed=123;steps=4;decoder='full';base='qwen21';
         translate=$true;private=$false;source='';strength=1;lora=$false;prompt='向右滾動';final='Roll to the right.'}
     Assert-Settings $video
-    $text=New-ImageGraph $video 'demo' ''
-    Assert-True (!$text.Contains('8') -and !$text.'10'.inputs.Contains('start_image') -and
-        $text.'6'.class_type -eq 'VAEDecode' -and $text.'11'.inputs.fps -eq 24) '文字生影片移除起始圖並使用完整解碼'
+    Assert-Rejected {New-ImageGraph $video 'demo' ''} '拒絕跳過接力起始圖'
+    Assert-True (((Get-VideoSize 800 600 480) -join 'x') -eq '560x416') '橫向依比例取整'
+    Assert-True (((Get-VideoSize 300 1200 480) -join 'x') -eq '336x672') '直向限制為 1:2'
     $video.source=$import.id
     $video.decoder='tiled'
     $video=Resolve-Settings $works $video
-    $g=New-ImageGraph $video 'demo' 'start.png'
-    Assert-True ($video.private -and $g.'8'.inputs.image -eq 'start.png' -and $g.'10'.inputs.start_image[0] -eq '8' -and
+    $g=New-ImageGraph $video 'demo' 'start.png' $raw
+    Assert-True ($video.private -and $g.'8'.inputs.image -eq 'start.png' -and $g.'10'.inputs.start_image[0] -eq '18' -and
         $g.'6'.class_type -eq 'VAEDecodeTiled' -and $g.'10'.inputs.length -eq 49 -and
-        $g.'10'.inputs.width -eq 512 -and $g.'10'.inputs.height -eq 512 -and $g.'5'.inputs.steps -eq 20) '私人圖轉影片繼承設定並保留參考圖'
-    foreach ($bad in @(@{frames=50},@{resolution=768},@{lora=$true},@{frames='49'})) {
+        $g.'10'.inputs.width -eq 480 -and $g.'10'.inputs.height -eq 480 -and $g.'5'.inputs.steps -eq 4) '私人圖轉影片繼承設定並保留參考圖'
+    Assert-True ($g.'14'.inputs.noise_seed -eq 123 -and $g.'14'.inputs.end_at_step -eq 2 -and
+        $g.'5'.inputs.start_at_step -eq 2 -and $g.'5'.inputs.cfg -eq 1 -and $g.'11'.inputs.fps -eq 16 -and
+        $g.'13'.inputs.strength_model -eq 1 -and $g.'16'.inputs.strength_model -eq 1) '固定雙階段 Turbo 4 步'
+    $wide=[Drawing.Bitmap]::new(900,300)
+    $bytes=[IO.MemoryStream]::new()
+    try {
+        $wide.Save($bytes,[Drawing.Imaging.ImageFormat]::Png)
+        $crop=New-ImageGraph $video 'demo' 'wide.png' $bytes.ToArray()
+        Assert-True ($crop.'19'.inputs.x -eq 150 -and $crop.'19'.inputs.y -eq 0 -and
+            $crop.'19'.inputs.width -eq 600 -and $crop.'19'.inputs.height -eq 300 -and
+            $crop.'18'.inputs.image[0] -eq '19' -and $crop.'10'.inputs.width -eq 672) '超寬圖先置中裁切為 2:1'
+    } finally { $wide.Dispose(); $bytes.Dispose() }
+    $large=$video.Clone()
+    $large.resolution=640
+    $large.frames=33
+    Assert-Settings $large
+    $long=$video.Clone()
+    $long.frames=81
+    Assert-Settings $long
+    foreach ($bad in @(@{resolution=384;frames=81},@{resolution=640;frames=81},@{resolution=640;frames=49},@{steps=20},@{frames=50},@{resolution=768},@{lora=$true},@{frames='49'})) {
         $invalid=$video.Clone()
         foreach ($k in $bad.Keys) { $invalid[$k]=$bad[$k] }
         Assert-Rejected {Assert-Settings $invalid} '拒絕無效影片設定'
@@ -182,7 +206,46 @@ try {
     Write-Verified $meta ([Text.Encoding]::UTF8.GetBytes(($clip|ConvertTo-Json -Depth 6)))
     $again=Resolve-Settings $works @{revision=$clip.id;prompt='鏡頭拉近';final='';seed=400;private=$false;source='';steps=4}
     Assert-True ($again.private -and $again.source -eq $import.id -and $again.seed -eq 123 -and
-        $again.steps -eq 20 -and $again.prompt -eq '鏡頭拉近' -and !$again.final) '重做只換提示詞，忽略竄改的來源、種子、私人狀態與步數'
+        $again.steps -eq 4 -and $again.frames -eq 33 -and $again.resolution -eq 480 -and $again.prompt -eq '鏡頭拉近' -and !$again.final) '重做只換提示詞，忽略竄改的來源、種子、私人狀態與步數'
+    $clip.id=New-WorkId
+    $clip.source=''
+    $clip.settings=$video.Clone()
+    $clip.settings.source=''
+    $clip.settings.steps=20
+    $clip.settings.frames=121
+    $clip.settings.resolution=512
+    $meta=Get-WorkPath $works $true $clip.id history json
+    Write-Verified $meta ([Text.Encoding]::UTF8.GetBytes(($clip|ConvertTo-Json -Depth 6)))
+    $old=Resolve-Settings $works @{revision=$clip.id;prompt='飛過山脈';final=''}
+    Assert-True ($old.private -and !$old.source -and $old.video -and $old.steps -eq 4 -and
+        $old.resolution -eq 480 -and $old.frames -eq 33 -and $old.seed -eq 123) '無起始圖的舊影片重做採用接力預設'
+    $clip.id=New-WorkId
+    $clip.model='wan22-i2v-14b'
+    $clip.source=$import.id
+    $clip.settings=$video
+    $meta=Get-WorkPath $works $true $clip.id history json
+    Write-Verified $meta ([Text.Encoding]::UTF8.GetBytes(($clip|ConvertTo-Json -Depth 6)))
+    $new=Resolve-Settings $works @{revision=$clip.id;prompt='拉近';final='';translate=$false}
+    Assert-True ($new.frames -eq 49 -and $new.decoder -eq 'tiled' -and !$new.translate -and
+        $new.source -eq $import.id -and $new.private -and $new.seed -eq 123) '新影片重做保留設定並可選直送'
+    $latestHistory=@{mine=@{status=@{completed=$true};prompt=@(0,'mine',$g)}}
+    Assert-True (Test-SameModel @{job='mine'} $video) '最近的工作編號和高低噪聲模型一致'
+    Assert-True (!(Test-SameModel @{job='mine'} $p)) '影片切換到圖片需要卸載'
+    Assert-True (!(Test-SameModel @{job='other'} $video)) '外部任務或工作室重啟不可沿用'
+    $latestHistory.mine.prompt[2].'15'.inputs.unet_name='unknown'
+    Assert-True (!(Test-SameModel @{job='mine'} $video)) '不明模型不沿用'
+    $nodes.VAEDecode=@{input=@{required=@{}}}
+    $relayCalls=$releases=0
+    $relay=$video.Clone()
+    $relay.source=''
+    $state=@{}
+    # 測試環境沒有影片執行檔，第一格成功後模擬第二段失敗。
+    Invoke-ImageTask $works $config $relay $state
+    if (!$state.first) { throw $state.error }
+    $still=Read-Work $works $state.first
+    Assert-True ($relayCalls -eq 1 -and $releases -eq 2 -and $state.error -and $still.private -and
+        $still.settings.final -eq 'a red apple' -and $state.motion -eq 'slow zoom in' -and
+        $state.phase -eq '2/2 生成影片' -and $relay.source -eq $still.id) '一次整理兩段，影片失敗時保留私人第一格及動作'
     $pendingIds=@('busy')
     Assert-Rejected {Release-ComfyModels} '其他任務排隊時不釋放模型'
     $simulateOOM=$true
