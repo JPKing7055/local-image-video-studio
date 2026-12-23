@@ -5,12 +5,13 @@ function New-WorkId {
 
 function Get-WorkPath($root, $hidden, $id, $kind, $ext) {
     if ($id -isnot [string] -or $id -cnotmatch '\A[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z' -or
-        $kind -notin 'history','images','imports','videos' -or $ext -notin 'png','jpg','json','mp4') {
+        $kind -notin 'history','images','imports','videos','thumbs' -or $ext -notin 'png','jpg','json','mp4') {
         throw '作品識別碼或格式不正確。'
     }
     $zone = if ($hidden) { 'private' } else { 'general' }
     $parts = @($zone, $kind)
-    if ($kind -ne 'history') { $parts += $id.Substring(0,4)+'-'+$id.Substring(4,2) }
+    if ($kind -eq 'thumbs') { $parts = @($zone,'history','thumbs') }
+    elseif ($kind -ne 'history') { $parts += $id.Substring(0,4)+'-'+$id.Substring(4,2) }
     $parts += "$id.$ext"
     foreach ($part in $parts) {
         $root = Join-Path $root $part
@@ -22,8 +23,8 @@ function Get-WorkPath($root, $hidden, $id, $kind, $ext) {
     return $root
 }
 
-function Read-Work($root, $id) {
-    foreach ($hidden in $false,$true) {
+function Read-Work($root, $id, $zones=@($false,$true)) {
+    foreach ($hidden in $zones) {
         $path = Get-WorkPath $root $hidden $id history json
         if ([IO.File]::Exists($path)) {
             $item = [IO.File]::ReadAllText($path) | ConvertFrom-Json -AsHashtable
@@ -55,9 +56,47 @@ function Read-Picture($root, $item) {
     return ,([IO.File]::ReadAllBytes($path))
 }
 
-function Get-Thumbnail($root,$item) {
+function Move-VideoThumbnails($root) {
+    $options = [IO.EnumerationOptions]::new()
+    $options.RecurseSubdirectories = $true
+    $options.MaxRecursionDepth = 1
+    $options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    foreach ($hidden in $false,$true) {
+        $zone = if ($hidden) { 'private' } else { 'general' }
+        $dir = Join-Path $root "$zone\videos"
+        foreach ($file in [IO.Directory]::EnumerateFiles($dir,'*.png',$options)) {
+            try {
+                $id = [IO.Path]::GetFileNameWithoutExtension($file)
+                if ($file -ne (Get-WorkPath $root $hidden $id videos png)) { continue }
+                $target = Get-WorkPath $root $hidden $id thumbs png
+                if ([IO.File]::Exists($target) -or ![IO.File]::Exists((Get-WorkPath $root $hidden $id videos mp4))) { continue }
+                $item = Read-Work $root $id $hidden
+                if ($item.kind -ne 'videos' -or $item.private -isnot [bool]) { continue }
+                # 同區移動，目的檔若已存在，Move 會失敗並保留來源。
+                [IO.File]::Move($file,$target)
+            } catch {
+                # 無法確認歸屬或檔案被鎖住時留在原位，不影響其他作品。
+                continue
+            }
+        }
+    }
+}
+
+function Get-Thumbnail($root,$item,$python) {
     if ($item.kind -eq 'videos') {
-        return ,([IO.File]::ReadAllBytes((Get-WorkPath $root $item.private $item.id videos png)))
+        $poster = Get-WorkPath $root $item.private $item.id thumbs png
+        if (![IO.File]::Exists($poster)) {
+            $video = Get-WorkPath $root $item.private $item.id videos mp4
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($poster))
+            $temp = "$poster.$([guid]::NewGuid()).tmp"
+            try {
+                & $python -B -s "$PSScriptRoot\video.py" --thumbnail $video $temp 2>$null
+                if ($LASTEXITCODE) { throw '無法解碼影片第一格。' }
+                try { [IO.File]::Move($temp,$poster) }
+                catch [IO.IOException] { if (![IO.File]::Exists($poster)) { throw } }
+            } finally { [IO.File]::Delete($temp) }
+        }
+        return ,([IO.File]::ReadAllBytes($poster))
     }
     $stream=[IO.MemoryStream]::new((Read-Picture $root $item))
     $output=[IO.MemoryStream]::new()
@@ -119,10 +158,11 @@ function Write-Verified($path,[byte[]]$data) {
 
 function Save-Video($root,$item,$sourcePath,$python) {
     $path = Get-WorkPath $root $item.private $item.id videos mp4
-    $poster = Get-WorkPath $root $item.private $item.id videos png
+    $poster = Get-WorkPath $root $item.private $item.id thumbs png
     $meta = Get-WorkPath $root $item.private $item.id history json
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-    $temp = "$path.$([guid]::NewGuid()).tmp"
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($poster))
+    $temp = "$poster.$([guid]::NewGuid()).tmp"
     try {
         & $python -B -s "$PSScriptRoot\video.py" $sourcePath $temp "$temp.png" $item.width $item.height $item.settings.frames 2>$null
         if ($LASTEXITCODE) { throw '影片封裝或逐格驗證失敗，原檔保留在 ComfyUI。' }

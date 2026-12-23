@@ -8,7 +8,7 @@ function Initialize-Works($path) {
     $root = [IO.Path]::GetFullPath($path)
     $month = Get-Date -Format yyyy-MM
     $parts = foreach ($zone in 'general','private') {
-        "$zone\history"
+        "$zone\history\thumbs"
         foreach ($kind in 'images','videos','imports') { "$zone\$kind\$month" }
     }
     foreach ($part in $parts) {

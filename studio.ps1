@@ -65,6 +65,8 @@ try {
     $sessionLock.SetLength(0)
     $sessionLock.WriteByte(1)
     $sessionLock.Flush()
+    $failure = '無法整理影片縮圖，請檢查作品資料夾權限。'
+    Move-VideoThumbnails $works
     Restore-Services $config $owned
     Start-ExitWatcher
     foreach ($name in $endpoints.Keys) {

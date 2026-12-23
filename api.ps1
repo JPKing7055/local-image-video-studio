@@ -102,7 +102,9 @@ function Invoke-Api($route,$body,$response) {
         }
         '/api/thumb' {
             $response.ContentType='image/png'
-            return ,(Get-Thumbnail $works (Read-Work $works $body.id))
+            $item=Read-Work $works $body.id
+            $python=if ($item.kind -eq 'videos') { Join-Path $config.comfy.dir $config.comfy.exe }
+            return ,(Get-Thumbnail $works $item $python)
         }
         '/api/import' {
             if ($body.private -isnot [bool] -or $body.ext -isnot [string] -or $body.ext -cnotin 'jpg','png' -or

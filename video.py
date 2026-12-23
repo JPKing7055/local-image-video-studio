@@ -6,6 +6,20 @@ from fractions import Fraction
 import av
 
 
+def save_thumbnail(frame, target):
+    image = frame.to_image()
+    image.thumbnail((240, 240))
+    image.save(target, format="PNG")
+
+
+def rebuild_thumbnail(source, target):
+    with av.open(source, format="mp4") as container:
+        frame = next(container.decode(video=0))
+        if frame.is_corrupt:
+            raise ValueError("影片第一格損壞")
+        save_thumbnail(frame, target)
+
+
 def inspect_frames(path, width, height, count, poster=None):
     digest = hashlib.sha256()
     with av.open(path, format="mp4") as container:
@@ -25,9 +39,7 @@ def inspect_frames(path, width, height, count, poster=None):
                 raise ValueError("影片損壞或時間軸異常")
             digest.update(frame.to_ndarray(format="rgb24").tobytes())
             if poster and not frames:
-                image = frame.to_image()
-                image.thumbnail((240, 240))
-                image.save(poster, format="PNG")
+                save_thumbnail(frame, poster)
             frames += 1
         if frames != count:
             raise ValueError("影格數不符")
@@ -49,4 +61,7 @@ def clean(source, target, poster, width, height, count):
 
 
 if __name__ == "__main__":
-    clean(*sys.argv[1:4], *map(int, sys.argv[4:7]))
+    if sys.argv[1] == "--thumbnail":
+        rebuild_thumbnail(*sys.argv[2:4])
+    else:
+        clean(*sys.argv[1:4], *map(int, sys.argv[4:7]))
