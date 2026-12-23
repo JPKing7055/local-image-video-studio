@@ -78,3 +78,21 @@ body.drag #canvas{outline:3px dashed var(--green)}
 .film.legacy:after{content:'▶ 舊模型'}
 .film:after{content:"▶ 影片";position:absolute;top:7px;left:7px;background:#162824db;color:white;font-weight:bold;padding:2px 7px;font-size:11px;border-radius:6px}
 @media(max-width:600px){.formats button{padding:6px 8px}#submit{flex:1 0 auto}.bar{gap:6px}.bar h2{font-size:15px}#clear{padding:4px;font-size:13px}}
+#manage{margin-left:auto;font-size:14px;padding:5px 12px}
+#manage[aria-pressed=true]{color:white;background:var(--green)}
+#management{margin-bottom:12px;border-block:1px solid var(--line);padding:6px 0 12px}
+#management .filter{margin:0}
+#management .bar{justify-content:space-between;font-size:13px}
+#management button{width:100%;margin-top:5px;font-size:14px;padding:7px}
+button.danger{color:#9e3028;border-color:#e3b9b5;background:#fff5f3}
+#manageNotice:not(:empty){margin-bottom:12px}
+#manageNotice.error,#dependencies{color:#9e3028}
+#history [role=checkbox]{position:relative}
+#history [role=checkbox]:before{content:"";position:absolute;z-index:1;top:7px;right:7px;border:1px solid #637771;border-radius:5px;background:white;width:20px;height:20px;text-align:center;line-height:20px;font-size:15px}
+#history [aria-checked=true]:before{content:"✓";background:var(--green);border-color:white;color:white}
+#history [aria-checked=true] img{border:3px solid var(--green)}
+#confirmRemoval{border:none;border-radius:16px;width:min(440px,92vw);padding:24px;color:var(--ink)}
+#confirmRemoval::backdrop{background:#15282280}
+#confirmRemoval p{margin:14px 0;white-space:pre-line;overflow-wrap:anywhere}
+#confirmRemoval .bar{justify-content:flex-end;margin:20px 0 0;height:auto;flex-wrap:wrap}
+#acceptRemoval{color:white;background:#9e3028;border-color:#9e3028}

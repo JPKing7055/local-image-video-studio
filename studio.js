@@ -4,6 +4,8 @@ const session = document.querySelector('meta[name=session]').content;
 let current = null, busy = false, lastRequest, selection = 0, revision = 0;
 const settings = ['resolution','steps','decoder','base','strength','seed'];
 const previews = new Map();
+const checkedWorks=new Set();
+let managing=false, removal=null;
 let videoMode=false, previousPrivacy=false;
 const defaults={steps:20,seed:'',decoder:'full'};
 const formState=[{...defaults},{...defaults}];
@@ -106,8 +108,101 @@ function update() {
   $('steps').disabled=busy||videoMode;
   if(videoMode) syncVideoOptions();
   previewCrop();
-  for(const btn of $('history').children) btn.classList.toggle('selected',btn.dataset.id===current?.id);
+  updateManagement();
 }
+
+function updateManagement() {
+  const cards=$('history').children;
+  $('manage').disabled=busy;
+  $('manage').textContent=managing?'完成':'管理';
+  $('manage').setAttribute('aria-pressed',String(managing));
+  $('management').hidden=!managing;
+  $('checkedCount').textContent='已選 '+checkedWorks.size+' 件';
+  $('allWorks').disabled=busy||!cards.length;
+  $('allWorks').checked=!!cards.length&&checkedWorks.size===cards.length;
+  $('allWorks').indeterminate=!!checkedWorks.size&&!$('allWorks').checked;
+  $('removeOnly').disabled=$('removeFiles').disabled=busy||!checkedWorks.size;
+  for(const btn of cards) {
+    btn.classList.toggle('selected',!managing&&btn.dataset.id===current?.id);
+    if(managing) {
+      btn.setAttribute('role','checkbox');
+      btn.setAttribute('aria-checked',String(checkedWorks.has(btn.dataset.id)));
+    } else {
+      btn.removeAttribute('role');
+      btn.removeAttribute('aria-checked');
+    }
+  }
+}
+function managementMessage(text='',error=false) {
+  $('manageNotice').textContent=text;
+  $('manageNotice').classList.toggle('error',error);
+}
+$('manage').onclick=()=>{
+  if(busy) return;
+  managing=!managing;
+  checkedWorks.clear();
+  managementMessage();
+  updateManagement();
+};
+$('allWorks').onchange=()=>{
+  checkedWorks.clear();
+  if($('allWorks').checked) for(const btn of $('history').children) checkedWorks.add(btn.dataset.id);
+  updateManagement();
+};
+async function previewRemoval(mode) {
+  if(busy||!managing||!checkedWorks.size) return;
+  busy=true;
+  managementMessage();
+  update();
+  try {
+    const show=$('show').checked;
+    const plan=await api('remove-preview',{mode,show,ids:[...checkedWorks]});
+    const files=mode==='files';
+    $('removalTitle').textContent=(files?'連同檔案刪除':'只從歷史移除')+' · '+plan.count+' 件';
+    $('removalInfo').textContent=files
+      ?'所選作品的圖片、匯入副本或影片，連同歷史紀錄和影片縮圖，都會移到 Windows 資源回收筒。匯入前的原檔不受影響。'
+      :'只將歷史紀錄和影片縮圖移到 Windows 資源回收筒。圖片、匯入副本和影片仍留在作品資料夾。';
+    const movies=plan.movies.map(m=>new Date(m.created).toLocaleString('zh-TW')+' · '+m.id.slice(-6));
+    if(plan.affected>movies.length) movies.push('另有未顯示的私人影片');
+    $('dependencies').textContent=plan.affected
+      ?'選取的圖片是其他 '+plan.affected+' 支影片的起始圖。移除後，這些影片將無法回到起始圖或重新產生。\n'+movies.join('\n'):'';
+    removal={token:plan.token,show};
+    $('confirmRemoval').showModal();
+  } catch(err) {
+    busy=false;
+    removal=null;
+    managementMessage(err.message,true);
+    update();
+  }
+}
+$('removeOnly').onclick=()=>previewRemoval('history');
+$('removeFiles').onclick=()=>previewRemoval('files');
+$('cancelRemoval').onclick=()=>$('confirmRemoval').close();
+$('confirmRemoval').onclose=()=>{
+  if(removal) {
+    removal=null;
+    busy=false;
+    update();
+  }
+};
+$('acceptRemoval').onclick=async()=>{
+  if(!removal) return;
+  const confirmation=removal;
+  removal=null;
+  $('confirmRemoval').close();
+  const removedCurrent=checkedWorks.has(current?.id);
+  let result, failure;
+  try {
+    result=await api('remove-confirm',confirmation);
+  } catch(err) { failure=err; }
+  try {
+    await historyList();
+    if(removedCurrent && ![...$('history').children].some(btn=>btn.dataset.id===current?.id)) await select(null);
+    if(failure) managementMessage(failure.message,true);
+    else managementMessage('已移除 '+result.count+' 件作品的歷史紀錄。');
+  } catch(err) { managementMessage(failure?.message||err.message,true); }
+  finally { busy=false; update(); }
+};
 async function select(item) {
   const version=++selection;
   const blob=item ? await api('image',{id:item.id}) : null;
@@ -169,6 +264,7 @@ async function historyList() {
   observer.disconnect();
   for(const url of previews.values()) URL.revokeObjectURL(url);
   previews.clear();
+  checkedWorks.clear();
   $('history').replaceChildren();
   $('count').textContent=items.length;
   $('none').hidden=items.length>0;
@@ -176,7 +272,13 @@ async function historyList() {
     const btn=document.createElement('button');
     const img=document.createElement('img');
     btn.dataset.id=item.id;
-    btn.onclick=()=>select(item).catch(report);
+    btn.onclick=()=>{
+      if(!managing) return select(item).catch(report);
+      if(busy||item.private&&!$('show').checked) return;
+      if(checkedWorks.has(item.id)) checkedWorks.delete(item.id);
+      else checkedWorks.add(item.id);
+      updateManagement();
+    };
     img.alt=item.kind==='videos'?'影片':item.kind==='imports'?'匯入原圖':item.source?'改圖':'文字生圖';
     if(item.kind==='videos') btn.classList.add('film');
     if(legacy(item)) btn.classList.add('legacy');
@@ -313,6 +415,10 @@ $('back').onclick=async()=>{
   } catch(err){report(err);}
 };
 $('show').onchange=async()=>{
+  checkedWorks.clear();
+  managementMessage();
+  $('history').replaceChildren();
+  updateManagement();
   try {
     if(!$('show').checked&&current?.private) await select(null);
     await historyList();

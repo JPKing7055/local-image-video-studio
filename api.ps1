@@ -1,4 +1,5 @@
 . "$PSScriptRoot\generation.ps1"
+. "$PSScriptRoot\removal.ps1"
 $sessionId = [guid]::NewGuid().ToString('N')
 $taskState = [hashtable]::Synchronized(@{})
 $worker = $null
@@ -54,6 +55,7 @@ function Start-ImageWorker($settings) {
     Update-Worker
     if ($script:worker) { throw '已有任務執行中，請等待完成。' }
     $settings=Resolve-Settings $works $settings
+    $script:pendingRemoval=$null
     $script:taskState = [hashtable]::Synchronized(@{
         token=[guid]::NewGuid().ToString('N');step='切換模型'
         started=[datetimeoffset]::Now.ToUnixTimeMilliseconds()
@@ -91,8 +93,14 @@ function Read-JsonRequest($request) {
 
 function Invoke-Api($route,$body,$response) {
     switch -CaseSensitive ($route) {
+        '/api/remove-preview' { return Request-Removal $works $body }
+        '/api/remove-confirm' { return Confirm-Removal $works $body }
         '/api/history' {
-            $list=@(Get-WorkList $works ($body.show -is [bool] -and $body.show) | Sort-Object {$_.created} -Descending)
+            $showPrivate=$body.show -is [bool] -and $body.show
+            if ($script:pendingRemoval -and $script:pendingRemoval.request.show -ne $showPrivate) {
+                $script:pendingRemoval=$null
+            }
+            $list=@(Get-WorkList $works $showPrivate | Sort-Object {$_.created} -Descending)
             return @{items=$list}
         }
         '/api/image' {

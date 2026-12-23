@@ -11,20 +11,58 @@ function openStudio(fetch = async()=>({ok:true, json:async()=>({items:[]}), blob
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
       checked:true, value:'', children:[], options:[], selectedOptions:[], classList:{toggle(){}},setAttribute(key,value){this[key]=value;},
-      removeAttribute(key){delete this[key];}, replaceChildren(){}, focus(){}, scrollIntoView(){}
+      removeAttribute(key){delete this[key];}, replaceChildren(){this.children=[];}, focus(){}, scrollIntoView(){},
+      append(node){this.children.push(node);}, showModal(){this.open=true;}, close(){this.open=false;this.onclose?.();}
     });
     return elements.get(id);
   }
   const context = vm.createContext({
-    document:{getElementById:get, querySelector:()=>({content:'test'}), querySelectorAll:()=>[]},
+    document:{getElementById:get, querySelector:()=>({content:'test'}), querySelectorAll:()=>[],
+      createElement:()=>Object.assign(get(Symbol()),{dataset:{}})},
     window:{}, sessionStorage:{getItem:()=>null,removeItem(){}},
-    IntersectionObserver:class {disconnect(){}},
+    IntersectionObserver:class {disconnect(){} observe(){}},
     URL:{createObjectURL:()=> 'blob:test', revokeObjectURL(){}},
     fetch
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../studio.js'),'utf8'),context);
-  return {get, track:context.track, api:context.api, select:context.select, request:context.request};
+  return {get, historyList:context.historyList, track:context.track, api:context.api, select:context.select, request:context.request};
 }
+
+test('管理只全選可見作品，取消不移除，確認後重整清單',async()=>{
+  const calls=[];
+  let items=[{id:'a',private:false},{id:'b',private:true}];
+  const {get,historyList}=openStudio(async(url,options)=>{
+    const body=JSON.parse(options.body);
+    if(url==='/api/history') return Response.json({items:items.filter(i=>body.show||!i.private)});
+    calls.push([url,body]);
+    if(url==='/api/remove-preview') return Response.json({count:1,token:'test',affected:1,movies:[]});
+    items=items.filter(i=>i.id!=='a');
+    return Response.json({count:1});
+  });
+  get('show').checked=true;
+  await historyList();
+  get('manage').onclick();
+  function all(){get('allWorks').checked=true;get('allWorks').onchange();}
+  all();
+  assert.equal(get('checkedCount').textContent,'已選 2 件');
+  get('show').checked=false;
+  await get('show').onchange();
+  assert.equal(get('removeFiles').disabled,true);
+  all();
+  await get('removeOnly').onclick();
+  assert.equal(get('confirmRemoval').open,true);
+  assert.match(get('dependencies').textContent,/無法回到起始圖/);
+  get('cancelRemoval').onclick();
+  assert.deepEqual(calls,[['/api/remove-preview',{mode:'history',ids:['a'],show:false}]]);
+  await get('removeFiles').onclick();
+  assert.match(get('removalTitle').textContent,/連同檔案刪除 · 1 件/);
+  await get('acceptRemoval').onclick();
+  assert.deepEqual(calls.slice(1),[['/api/remove-preview',{mode:'files',ids:['a'],show:false}],
+    ['/api/remove-confirm',{token:'test',show:false}]]);
+  assert.equal(get('history').children.length,0);
+  assert.equal(get('manage').disabled,false);
+  assert.equal(get('removeOnly').disabled,true);
+});
 
 test('縮圖和原圖以 Blob 讀取，歷史與錯誤仍以 JSON 解析',async()=>{
   const {api}=openStudio(async url=>{

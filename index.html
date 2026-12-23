@@ -82,10 +82,28 @@
   </form>
 </section>
 <aside>
-  <div class="bar"><h2>作品歷史</h2><span id="count">0</span></div>
+  <div class="bar"><h2>作品歷史</h2><span id="count">0</span><button id="manage" aria-pressed="false">管理</button></div>
   <label class="filter"><input type="checkbox" id="show">顯示私人作品</label>
+  <div id="management" hidden>
+    <div class="bar">
+      <label class="filter"><input type="checkbox" id="allWorks">全選目前顯示</label>
+      <span id="checkedCount" aria-live="polite"></span>
+    </div>
+    <button id="removeOnly">只從歷史移除</button>
+    <button class="danger" id="removeFiles">連同檔案刪除</button>
+  </div>
+  <p id="manageNotice" role="status"></p>
   <div id="history"></div>
   <p id="none">尚無作品<br>匯入和生成的圖片會保留在這裡。</p>
 </aside>
 </main>
+<dialog id="confirmRemoval" aria-labelledby="removalTitle" aria-describedby="removalInfo dependencies">
+  <h2 id="removalTitle"></h2>
+  <p id="removalInfo"></p>
+  <p id="dependencies"></p>
+  <div class="bar">
+    <button id="cancelRemoval" autofocus>取消</button>
+    <button id="acceptRemoval" class="danger">確認移至資源回收筒</button>
+  </div>
+</dialog>
 </body></html>
