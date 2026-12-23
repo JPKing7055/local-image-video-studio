@@ -155,16 +155,22 @@ function Get-EnglishPrompt($p,$state) {
     }
     $instruction = 'Turn the supplied image description into one concise image prompt in English. Faithfully preserve the described subjects, colors, appearance, composition and background. Do not invent changes or missing details. Output only the prompt.'
     if ($p.source) { $instruction = 'Translate this image editing instruction into concise English. Preserve the requested change exactly. Return only the instruction.' }
-    if ($p.video -and $p.source) {
-        $instruction = 'Write an English motion-only prompt for image-to-video. The image already establishes the first frame. State one primary subject action with clear direction and modest extent, then the requested camera behavior. Use only a short subject identifier. Do not restate appearance, clothing, colors, background, composition or lighting. Do not add people, objects, effects, scene cuts, actions or camera movements not requested. Never invent duration, resolution, FPS or audio. Output only the prompt, at most 70 words.'
-    } elseif ($p.video) {
-        $instruction = 'Return a JSON object with two short English strings. still: one static first frame with the requested subject, appearance, setting and initial position before the action, no motion. motion: only the requested action, direction and camera behavior, no repeated appearance or scenery. Never invent people, objects, effects or actions.'
+    if ($p.video) {
+        $instruction = 'Translate the entire user text faithfully into English, clause by clause, in the original order. Do not summarize, rewrite, embellish or add details. Preserve every subject, appearance, scene, posture, gaze, orientation, movement, speed, direction, camera instruction and constraint exactly as stated. ' +
+            'Keep the scope of 始終 (the whole time), 保持 (remains), 不動 (still), 只有 (only), and all negatives. Prefer affirmative wording for sustained states: 背對鏡頭 means keeps its back to the camera, not a turning action. A fixed camera stays fixed. Never infer a movement or direction that the user did not specify. ' +
+            'Translate temporal and relational words explicitly, even when they seem implied. Render 始終 as throughout or the whole time, and 跟著 as follows the subject, without specifying a type of camera movement. Silently check every clause against the source for omissions and inventions before answering.'
+        if ($p.source) {
+            $instruction += ' Return only the English translation.'
+        } else {
+            $instruction += ' Return JSON. motion: the complete faithful translation described above. still: an English description of the static first frame immediately before the action, matching the specified initial pose, orientation, gaze, position and setting. Do not add details.'
+        }
     }
     $chat = @{
         model=$promptModel; stream=$false; keep_alive=0
         messages=@(@{role='system';content=$instruction},@{role='user';content=$p.prompt})
         options=@{temperature=0.2;num_predict=400;num_ctx=2048}
     }
+    if ($p.video) { $chat.options.temperature=0 }
     $relay=$p.video -and !$p.source
     if ($relay) {
         $chat.format=@{type='object';required=@('still','motion');properties=@{still=@{type='string'};motion=@{type='string'}}}
@@ -239,7 +245,7 @@ function Invoke-ImageTask($root,$config,$p,$state,$cache=@{}) {
                 $p.source=$state.result
                 $state.first=$p.source
                 $state.result=$null
-                $p.final=$translated.motion
+                if (!$p.final.Trim()) { $p.final=$translated.motion }
                 $state.motion=$p.final
                 $state.phase='2/2 生成影片'
                 $state.step='切換模型'

@@ -40,6 +40,12 @@
     <button type="button" id="back">← 回到起始圖</button>
     <span id="movieInfo"></span>
     <a id="download" download>下載影片 ↓</a>
+    <label>重新產生 <select id="seedChoice"><option value="keep">沿用種子</option><option value="new">換新種子</option></select></label>
+    <div id="sentPrompt">
+      <strong>實際送出的提示詞</strong>
+      <button type="button" id="usePrompt">帶入最終提示詞</button>
+      <p id="sentText"></p>
+    </div>
   </div>
   <div id="notice" role="status"></div>
   <div id="retry" hidden><button id="again">重試整理</button><button id="original">直接使用原文</button></div>

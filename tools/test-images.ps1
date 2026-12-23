@@ -36,6 +36,7 @@ function Read-LocalApi($url,$seconds) {
 function Send-LocalJson($url,$body,$timeout) {
     if ($url.EndsWith('/free')) { $script:releases++; return }
     if ($url.EndsWith('/api/chat')) {
+        $script:lastChat=$body
         if ($body.format) {
             $script:relayCalls++
             return @{done=$true;message=@{content='{"still":"a red apple","motion":"slow zoom in"}'}}
@@ -228,6 +229,18 @@ try {
     $new=Resolve-Settings $works @{revision=$clip.id;prompt='拉近';final='';translate=$false}
     Assert-True ($new.frames -eq 49 -and $new.decoder -eq 'tiled' -and !$new.translate -and
         $new.source -eq $import.id -and $new.private -and $new.seed -eq 123) '新影片重做保留設定並可選直送'
+    $changed=Resolve-Settings $works @{revision=$clip.id;newSeed=$true;prompt='拉近';final='Move closer.';seed=123;translate=$false}
+    Assert-True ($changed.seed -ne 123 -and $changed.seed -ge 0 -and $changed.seed -le 2147483647 -and
+        $changed.private -and $changed.source -eq $new.source -and $changed.frames -eq $new.frames -and
+        $changed.decoder -eq $new.decoder -and (Read-Work $works $clip.id).settings.seed -eq 123) '換新種子保留其他設定，舊紀錄不變'
+    Assert-Rejected {Resolve-Settings $works @{revision=$clip.id;newSeed='false';prompt='測試';final=''}} '種子選擇僅接受布林值'
+    $promptModel='local-test'
+    $null=Get-EnglishPrompt $video @{}
+    $translation=$lastChat.messages[0].content
+    Assert-True ($lastChat.options.temperature -eq 0 -and $translation -match 'faithfully' -and
+        $translation -match '只有' -and $translation -notmatch 'one primary|motion-only|70 words') '影片忠實翻譯使用零溫度'
+    $null=Get-EnglishPrompt $p @{}
+    Assert-True ($lastChat.options.temperature -eq 0.2) '圖片整理溫度不變'
     $latestHistory=@{mine=@{status=@{completed=$true};prompt=@(0,'mine',$g)}}
     Assert-True (Test-SameModel @{job='mine'} $video) '最近的工作編號和高低噪聲模型一致'
     Assert-True (!(Test-SameModel @{job='mine'} $p)) '影片切換到圖片需要卸載'
@@ -238,9 +251,12 @@ try {
     $relayCalls=$releases=0
     $relay=$video.Clone()
     $relay.source=''
+    $relay.final=''
     $state=@{}
     # 測試環境沒有影片執行檔，第一格成功後模擬第二段失敗。
     Invoke-ImageTask $works $config $relay $state
+    Assert-True ($lastChat.options.temperature -eq 0 -and $lastChat.messages[0].content -match 'initial pose, orientation' -and
+        $lastChat.messages[0].content.StartsWith($translation.Split(' Return only')[0])) '接力沿用忠實翻譯規則並指定起始姿勢和朝向'
     if (!$state.first) { throw $state.error }
     $still=Read-Work $works $state.first
     Assert-True ($relayCalls -eq 1 -and $releases -eq 2 -and $state.error -and $still.private -and

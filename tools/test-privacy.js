@@ -11,7 +11,7 @@ function openStudio(fetch = async()=>({ok:true, json:async()=>({items:[]}), blob
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
       checked:true, value:'', children:[], options:[], selectedOptions:[], classList:{toggle(){}},setAttribute(key,value){this[key]=value;},
-      removeAttribute(key){delete this[key];}, replaceChildren(){}, focus(){}
+      removeAttribute(key){delete this[key];}, replaceChildren(){}, focus(){}, scrollIntoView(){}
     });
     return elements.get(id);
   }
@@ -98,7 +98,7 @@ test('四種生成動作、置中裁切預覽及影片重做',async()=>{
   assert.equal(request().translate,true);
   get('motionEnglish').checked=false;
   assert.equal(request().translate,false);
-  const clip={id:'clip',kind:'videos',private:true,source:'photo',settings:{seed:123,decoder:'full',frames:49,resolution:512,steps:20}};
+  const clip={id:'clip',kind:'videos',private:true,source:'photo',settings:{prompt:'杯子保持不動',final:'The cup remains still.',seed:123,decoder:'full',frames:49,resolution:512,steps:20}};
   await select(clip);
   assert.equal(get('movie').hidden,false);
   assert.match(get('movieInfo').textContent,/舊模型/);
@@ -107,12 +107,24 @@ test('四種生成動作、置中裁切預覽及影片重做',async()=>{
   assert.equal(get('seed').disabled,true);
   assert.equal(get('secret').checked,true);
   assert.equal(request().revision,'clip');
+  assert.equal(request().newSeed,false);
+  get('seedChoice').value='new';
+  get('usePrompt').onclick();
+  assert.equal(get('sentText').textContent,clip.settings.final);
+  assert.equal(get('options').hidden,false);
+  assert.equal(request().prompt,clip.settings.prompt);
+  assert.equal(request().final,clip.settings.final);
+  get('final').value='The cup stays still.';
+  assert.equal(request().final,'The cup stays still.');
+  assert.equal(request().newSeed,true);
+  assert.equal(get('sentText').textContent,clip.settings.final);
   assert.equal(get('download').download,'clip.mp4');
   await get('back').onclick();
   assert.equal(get('submit').textContent,'改這張圖');
   assert.equal(request().source,'photo');
   assert.equal(get('secret').checked,true);
   await select({...clip,model:'wan22-i2v-14b',width:624,height:368,settings:{...clip.settings,steps:4,resolution:480}});
+  assert.equal(request().newSeed,false);
   assert.match(get('movieInfo').textContent,/624 × 368 · 49 影格 · 16 FPS/);
   assert.equal(request().translate,false);
   await select({...clip, source:'',private:false});

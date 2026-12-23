@@ -21,7 +21,13 @@ function Resolve-Settings($root,$settings) {
     if ($settings.Contains('revision')) {
         $previous = Read-Work $root $settings.revision
         if ($previous.kind -ne 'videos' -or !$previous.settings.video) { throw '請先選取影片。' }
+        if ($settings.Contains('newSeed') -and $settings.newSeed -isnot [bool]) { throw '請選擇是否沿用種子。' }
         $saved = $previous.settings
+        if ($settings.newSeed) {
+            $seed=Get-Random -Minimum 0 -Maximum 2147483647
+            if ($seed -eq $saved.seed) { $seed=($seed+1) % 2147483647 }
+            $saved.seed=$seed
+        }
         $saved.source = $previous.source
         $saved.private = $previous.private
         $saved.prompt = $settings.prompt

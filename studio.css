@@ -63,6 +63,9 @@ body.drag #canvas{outline:3px dashed var(--green)}
 @media(max-width:800px){main{grid-template-columns:1fr;gap:16px;padding-top:12px}aside{height:auto;position:static}#history{grid-template-columns:repeat(auto-fill,minmax(105px,1fr))}#none{margin:18px 0}.controls{flex-wrap:wrap;gap:7px}#submit{padding:10px 12px}#advanced{padding:6px}form{padding:12px}h1{font-size:16px}header a{font-size:12px}#empty svg{width:100px}}
 #movie{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#14211f}
 #movieTools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-top:10px;font-size:13px;color:var(--soft)}
+#sentPrompt{flex-basis:100%;min-width:0}
+#sentText{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+#seedChoice{background:white;border:1px solid var(--line);padding:5px;border-radius:8px}
 #movieTools button{font-size:13px;padding:5px 9px}
 #download{margin-left:auto}
 #crop{position:absolute;box-shadow:0 0 0 9999px #152822a3;outline:2px dashed white;pointer-events:none;display:grid;align-items:end;justify-content:center}

@@ -94,14 +94,14 @@ function update() {
   $('stepsLabel').hidden=videoMode;
   $('turbo').hidden=!videoMode;
   $('motionLabel').hidden=!videoMode||!withSource;
-  $('finalLabel').hidden=videoMode&&!withSource;
+  $('finalLabel').hidden=videoMode&&!current;
   $('movieSize').hidden=$('duration').hidden=!videoMode;
   for(const id of ['imageSize','modelLabel','loraLabel','strengthLabel']) $(id).hidden=videoMode;
   for (const control of document.querySelectorAll('form input,form textarea,form select,form button,#choose,#clear,#show,#history button,#retry button')) control.disabled=busy;
   $('secret').disabled=busy||movie||Boolean(current?.private);
   $('lora').disabled=busy||!edit||videoMode;
   $('strength').disabled=busy||videoMode||!edit||!$('lora').value;
-  $('back').disabled=busy;
+  $('back').disabled=$('seedChoice').disabled=$('usePrompt').disabled=busy;
   for(const id of ['videoResolution','frames','steps','decoder','seed']) $(id).disabled=busy||movie;
   $('steps').disabled=busy||videoMode;
   if(videoMode) syncVideoOptions();
@@ -128,6 +128,7 @@ async function select(item) {
   if(movie) setMode(true);
   if(blob) $(movie?'movie':'picture').src=URL.createObjectURL(blob);
   current=item;
+  $('sentText').textContent=movie?item.settings.final:'';
   if(movie) {
     previousPrivacy=$('secret').checked||item.private;
     $('secret').checked=item.private;
@@ -136,6 +137,7 @@ async function select(item) {
     $('frames').value=legacy(item)?33:s.frames;
     $('decoder').value=legacy(item)?'full':s.decoder;
     $('seed').value=s.seed;
+    $('seedChoice').value='keep';
     $('download').href=$('movie').src;
     $('download').download=item.id+'.mp4';
     $('movieInfo').textContent=movieSummary(item)+' · 種子 '+s.seed+(legacy(item)?' · 重做改用 14B'+(item.source?'':' 自動接力'):'');
@@ -206,7 +208,7 @@ async function importFile(file) {
   finally { busy=false; update(); }
 }
 function request() {
-  if(isMovie()) return {revision:current.id,translate:$('motionEnglish').checked,prompt:$('prompt').value.trim(),final:$('final').value.trim()};
+  if(isMovie()) return {revision:current.id,newSeed:$('seedChoice').value==='new',translate:$('motionEnglish').checked,prompt:$('prompt').value.trim(),final:$('final').value.trim()};
   const data={
     source:current?.id||'',private:$('secret').checked,prompt:$('prompt').value.trim(),
     final:$('final').value.trim(),translate:!current||$('translate').checked,lora:Boolean(current&&$('lora').value)
@@ -271,6 +273,15 @@ $('advanced').onclick=()=>{
   $('options').hidden=!$('options').hidden;
   $('advanced').setAttribute('aria-expanded',String(!$('options').hidden));
   if(!$('options').hidden) $('options').scrollIntoView({block:'nearest'});
+};
+$('usePrompt').onclick=()=>{
+  if(!isMovie()||busy) return;
+  if(!$('prompt').value.trim()) $('prompt').value=current.settings.prompt;
+  $('final').value=current.settings.final;
+  $('options').hidden=false;
+  $('advanced').setAttribute('aria-expanded','true');
+  $('final').focus();
+  $('final').scrollIntoView({block:'nearest'});
 };
 $('reuse').onclick=async()=>{
   const s=current.settings, hidden=current.private;
