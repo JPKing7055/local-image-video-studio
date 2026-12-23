@@ -4,12 +4,66 @@ $sessionId = [guid]::NewGuid().ToString('N')
 $taskState = [hashtable]::Synchronized(@{})
 $worker = $null
 $modelCache = @{}
+$discussion=$null
+$chatCancel=$null
+
+function Start-Discussion($body) {
+    Update-Worker
+    if ($script:worker) { throw '已有任務執行中，請等待完成。' }
+    $request=New-DiscussionRequest $body
+    $script:discussion=[hashtable]::Synchronized(@{
+        token=[guid]::NewGuid().ToString('N');step='確認並釋放 ComfyUI 模型'
+        expires=[datetime]::UtcNow.AddSeconds(30)
+    })
+    $script:chatCancel=[Threading.CancellationTokenSource]::new()
+    $run=[PowerShell]::Create()
+    $null=$run.AddScript({
+        param($folder,$request,$mode,$state,$cache,$cancel)
+        $ErrorActionPreference='Stop'
+        . "$folder\services.ps1"
+        . "$folder\generation.ps1"
+        Invoke-Discussion $request $mode $state $cache $cancel
+    }.ToString()).AddArgument($PSScriptRoot).AddArgument($request).AddArgument($body.mode).AddArgument($discussion).AddArgument($modelCache).AddArgument($chatCancel)
+    $script:pendingTask=$run.BeginInvoke()
+    $script:worker=$run
+    return @{token=$discussion.token}
+}
+
+function Read-Discussion($body,$stop) {
+    if (!$discussion -or $body.token -isnot [string] -or $body.token -cne $discussion.token) {
+        throw '討論已結束，請重新送出。'
+    }
+    $discussion.expires=[datetime]::UtcNow.AddSeconds(30)
+    if ($stop) {
+        if ($chatCancel) { $chatCancel.Cancel() }
+        $discussion.answer=$null
+        $discussion.error='已停止討論。'
+        return @{stopping=$true}
+    }
+    Update-Worker
+    if ($chatCancel) { return @{busy=$true;step=$discussion.step} }
+    $result=@{busy=$false;answer=$discussion.answer;error=$discussion.error}
+    $script:discussion=$null
+    return $result
+}
 
 function Update-Worker {
+    if ($discussion -and $discussion.expires -lt [datetime]::UtcNow) {
+        if ($chatCancel) { $chatCancel.Cancel() } else { $script:discussion=$null }
+    }
     if ($script:worker -and $script:pendingTask.IsCompleted) {
         try { $null = $script:worker.EndInvoke($script:pendingTask) }
-        catch { $taskState.error = '生成程序中斷，請先查看 ComfyUI 任務狀態。' }
-        finally { $script:worker.Dispose(); $script:worker=$null }
+        catch { if ($chatCancel) { $discussion.error='討論中斷，請重新送出。' } }
+        finally { $script:worker.Dispose(); $script:worker=$null; $script:pendingTask=$null }
+        if ($chatCancel) {
+            if ($chatCancel.IsCancellationRequested) {
+                $discussion.answer=$null
+                $discussion.error='已停止討論。'
+            }
+            $chatCancel.Dispose()
+            $script:chatCancel=$null
+            return
+        }
         if (!$taskState.finished) {
             $taskState.step='失敗'
             $taskState.error='生成程序中斷，請先查看 ComfyUI 任務狀態。'
@@ -93,6 +147,9 @@ function Read-JsonRequest($request) {
 
 function Invoke-Api($route,$body,$response) {
     switch -CaseSensitive ($route) {
+        '/api/discuss' { return Start-Discussion $body }
+        '/api/discuss-progress' { return Read-Discussion $body $false }
+        '/api/discuss-stop' { return Read-Discussion $body $true }
         '/api/remove-preview' { return Request-Removal $works $body }
         '/api/remove-confirm' { return Confirm-Removal $works $body }
         '/api/history' {

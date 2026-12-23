@@ -6,6 +6,7 @@ const settings = ['resolution','steps','decoder','base','strength','seed'];
 const previews = new Map();
 const checkedWorks=new Set();
 let managing=false, removal=null;
+let turns=[], discussionJob=null;
 let videoMode=false, previousPrivacy=false;
 const defaults={steps:20,seed:'',decoder:'full'};
 const formState=[{...defaults},{...defaults}];
@@ -96,7 +97,6 @@ function update() {
   $('stepsLabel').hidden=videoMode;
   $('turbo').hidden=!videoMode;
   $('motionLabel').hidden=!videoMode||!withSource;
-  $('finalLabel').hidden=videoMode&&!current;
   $('movieSize').hidden=$('duration').hidden=!videoMode;
   for(const id of ['imageSize','modelLabel','loraLabel','strengthLabel']) $(id).hidden=videoMode;
   for (const control of document.querySelectorAll('form input,form textarea,form select,form button,#choose,#clear,#show,#history button,#retry button')) control.disabled=busy;
@@ -106,10 +106,123 @@ function update() {
   $('back').disabled=$('seedChoice').disabled=$('usePrompt').disabled=busy;
   for(const id of ['videoResolution','frames','steps','decoder','seed']) $(id).disabled=busy||movie;
   $('steps').disabled=busy||videoMode;
+  $('chatText').disabled=$('chatSend').disabled=$('chatClear').disabled=busy;
+  $('chatCompile').disabled=busy||!turns.length;
+  $('chatStop').disabled=!discussionJob||discussionJob.stopping;
+  $('discuss').disabled=busy&&!discussionJob;
   if(videoMode) syncVideoOptions();
   previewCrop();
   updateManagement();
 }
+
+function showChatStatus(text,error=false) {
+  $('chatStatus').textContent=text;
+  $('chatStatus').classList.toggle('error',error);
+}
+function renderTurns(pending='') {
+  const log=$('dialogue');
+  log.replaceChildren();
+  function line(text,mine) {
+    const p=document.createElement('p');
+    p.classList.toggle('mine',mine);
+    p.textContent=(mine?'我　':'助手　')+text;
+    log.append(p);
+  }
+  for(const turn of turns) { line(turn.user,true); line(turn.reply,false); }
+  if(pending) line(pending,true);
+  log.scrollTop=log.scrollHeight;
+}
+function recentTurns(all,reserve=0) {
+  const kept=all.slice(-10);
+  let size=kept.reduce((n,t)=>n+t.user.length+t.reply.length,reserve);
+  while(kept.length && size>2400) {
+    const old=kept.shift();
+    size-=old.user.length+old.reply.length;
+  }
+  return kept;
+}
+function discussionMode() {
+  const source=isMovie()?current.source:current;
+  return videoMode?(source?'motion':'video'):(source?'edit':'image');
+}
+async function discuss(compile) {
+  if(busy) return;
+  const text=$('chatText').value.trim();
+  if(compile && text) return showChatStatus('請先送出或清空尚未送出的訊息。',true);
+  if(compile?!turns.length:!text) return showChatStatus('請先輸入討論內容。',true);
+  const mode=compile?discussionMode():'chat';
+  const context=recentTurns(turns,text.length);
+  const job=discussionJob={};
+  busy=true;
+  update();
+  renderTurns(text);
+  showChatStatus('準備中…');
+  try {
+    const start=await api('discuss',{text,mode,turns:context});
+    job.token=start.token;
+    if(job.stopping) await stopDiscussion(job);
+    while(discussionJob===job) {
+      const state=await api('discuss-progress',{token:job.token});
+      if(discussionJob!==job) return;
+      if(!state.busy) {
+        if(job.stopping) return showChatStatus('已停止討論。');
+        if(state.error) throw new Error(state.error);
+        if(!state.answer) throw new Error('沒有收到回覆，請再試一次。');
+        if(compile) {
+          if($('final').value.trim()&&!window.confirm('最終提示詞已有內容，要覆蓋嗎？')) {
+            return showChatStatus('已保留原本的最終提示詞。');
+          }
+          $('final').value=state.answer;
+          $('options').hidden=false;
+          $('advanced').setAttribute('aria-expanded','true');
+          showChatStatus('已填入最終提示詞，請確認後再手動生成。');
+        } else {
+          turns=recentTurns([...context,{user:text,reply:state.answer}]);
+          $('chatText').value='';
+          showChatStatus('');
+        }
+        break;
+      }
+      if(!job.stopping) showChatStatus(state.step+'…');
+      await new Promise(resolve=>setTimeout(resolve,400));
+    }
+  } catch(err) {
+    showChatStatus(err instanceof TypeError?'工作室連線中斷，請確認本機服務。':err.message,true);
+  } finally {
+    if(discussionJob===job) {
+      discussionJob=null;
+      busy=false; renderTurns(); update();
+      if(compile&&!$('options').hidden) { $('final').focus(); $('final').scrollIntoView({block:'nearest'}); }
+      else $('chatText').focus();
+    }
+  }
+}
+async function stopDiscussion(job) {
+  job.stopping=true;
+  $('chatStop').disabled=true;
+  showChatStatus('正在停止討論…');
+  if(job.token) {
+    try { await api('discuss-stop',{token:job.token}); }
+    catch { if(discussionJob===job) showChatStatus('停止請求未確認，正在查詢狀態。',true); }
+  }
+}
+$('discuss').onclick=()=>{
+  $('discussion').hidden=!$('discussion').hidden;
+  $('discuss').setAttribute('aria-expanded',String(!$('discussion').hidden));
+  if(!$('discussion').hidden) $('chatText').focus();
+};
+$('chatSend').onclick=()=>discuss(false);
+$('chatCompile').onclick=()=>discuss(true);
+$('chatStop').onclick=()=>stopDiscussion(discussionJob);
+$('chatClear').onclick=()=>{
+  turns=[]; $('chatText').value=''; renderTurns(); showChatStatus('已清除對話。'); update();
+};
+window.onpagehide=()=>{
+  if(discussionJob?.token) fetch('/api/discuss-stop',{method:'POST',keepalive:true,
+    headers:{'Content-Type':'application/json','X-Studio':session},body:JSON.stringify({token:discussionJob.token})}).catch(()=>{});
+  if(discussionJob) { discussionJob=null; busy=false; }
+  turns=[]; $('chatText').value=''; renderTurns(); showChatStatus(''); update();
+};
 
 function updateManagement() {
   const cards=$('history').children;
@@ -357,6 +470,7 @@ async function track(token) {
 }
 async function generate(data) {
   if(busy) return;
+  if(!data.prompt) data.prompt=data.final;
   if(!data.prompt) return tell(videoMode?'請輸入影片描述。':'請輸入圖片描述。',true);
   busy=true; update(); $('retry').hidden=true;
   lastRequest=data;
@@ -435,7 +549,7 @@ document.onpaste=e=>{
   const file=e.clipboardData.files[0];
   if(file){e.preventDefault();importFile(file);}
 };
-window.onbeforeunload=e=>{if(busy){e.preventDefault();e.returnValue=true;}};
+window.onbeforeunload=e=>{if(busy&&!discussionJob){e.preventDefault();e.returnValue=true;}};
 $('motionEnglish').checked=true;
 $('show').checked=$('secret').checked=false;
 update();

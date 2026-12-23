@@ -106,9 +106,11 @@ try {
         $client.Dispose()
     } else {
         while ($true) {
+            if ($discussion) { Update-Worker }
             if (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') {
                 Update-Worker
                 if ($worker) { Write-Host '仍有任務，請等存檔完成後再按 Q。'; continue }
+                try { Release-DiscussionModel $modelCache } catch { Write-Host '無法確認討論模型狀態，保留 Ollama。' }
                 break
             }
             if ($pending.Wait(200)) {

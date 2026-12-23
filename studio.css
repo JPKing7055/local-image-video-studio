@@ -31,6 +31,16 @@ button:disabled,select:disabled,input:disabled{opacity:.6;cursor:default}
 #notice{padding:9px 3px;min-height:40px;overflow-wrap:anywhere}
 #notice.error{color:#a6331b}
 #retry{margin-bottom:10px}
+#discussion{padding:16px 18px;margin-bottom:12px;border:1px solid #bed4c9;border-radius:18px;background:#fff}
+#discussion h2{color:var(--green);margin-bottom:4px}
+#dialogue{max-height:30vh;overflow:auto;display:flex;flex-direction:column;gap:8px;margin:12px 0}
+#dialogue p{color:var(--ink);background:#f1f4f2;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere;max-width:90%;border-radius:12px;padding:9px 12px}
+#dialogue .mine{background:#deeee6;align-self:flex-end}
+#chatText{background:#f7f9f7;border-radius:10px;padding:10px;margin-bottom:12px}
+#chatSend,#discuss[aria-expanded=true]{background:var(--green);color:white}
+#chatCompile{margin-left:auto;color:var(--green);border-color:#bed4c9}
+#chatStatus:not(:empty){margin-top:10px}
+#chatStatus.error{color:#a6331b}
 form,aside{background:white;border:1px solid var(--line);border-radius:18px;padding:16px 18px}
 form{box-shadow:0 6px 18px #20373307}
 form:focus-within{border-color:#8dbbaa}

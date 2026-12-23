@@ -25,8 +25,53 @@ function openStudio(fetch = async()=>({ok:true, json:async()=>({items:[]}), blob
     fetch
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../studio.js'),'utf8'),context);
-  return {get, historyList:context.historyList, track:context.track, api:context.api, select:context.select, request:context.request};
+  return {get, window:context.window, historyList:context.historyList, track:context.track, api:context.api, select:context.select, request:context.request};
 }
+
+test('討論限制輪數，四種整理只填入提示詞，覆蓋前確認，離頁清空',async()=>{
+  const sent=[];
+  const {get,window,select}=openStudio(async(url,options)=>{
+    if(url==='/api/history') return Response.json({items:[]});
+    if(url==='/api/image') return new Response('');
+    if(url==='/api/discuss') {
+      sent.push(JSON.parse(options.body));
+      return Response.json({token:'test'});
+    }
+    if(url==='/api/discuss-progress') return Response.json({busy:false,answer:'result'});
+    sent.push(url);
+    throw Error(url);
+  });
+  for(let i=0;i<12;i++){
+    get('chatText').value=String(i);
+    await get('chatSend').onclick();
+  }
+  assert.equal(sent.at(-1).turns.length,10);
+  assert.equal(sent.at(-1).turns[0].user,'1');
+  assert.equal(get('dialogue').children.length,20);
+  get('final').value='old';
+  window.confirm=()=>false;
+  await get('chatCompile').onclick();
+  assert.equal(get('final').value,'old');
+  window.confirm=()=>true;
+  await get('chatCompile').onclick();
+  assert.equal(get('final').value,'result');
+  assert.equal(get('options').hidden,false);
+  await select({id:'a',kind:'images'});
+  await get('chatCompile').onclick();
+  get('videoMode').onclick();
+  await get('chatCompile').onclick();
+  await select(null);
+  await get('chatCompile').onclick();
+  assert.deepEqual(sent.slice(-4).map(x=>x.mode),['image','edit','motion','video']);
+  assert.ok(sent.every(x=>typeof x==='object'));
+  for(let i=0;i<3;i++){
+    get('chatText').value='a'.repeat(1000);
+    await get('chatSend').onclick();
+  }
+  assert.equal(sent.at(-1).turns.length,1);
+  window.onpagehide();
+  assert.equal(get('dialogue').children.length,0);
+});
 
 test('管理只全選可見作品，取消不移除，確認後重整清單',async()=>{
   const calls=[];

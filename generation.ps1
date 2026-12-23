@@ -1,4 +1,6 @@
 . "$PSScriptRoot\storage.ps1"
+$promptModel = 'huihui_ai/qwen3-vl-abliterated:4b-instruct'
+. "$PSScriptRoot\discussion.ps1"
 
 function Assert-Settings($p) {
     if ($p -isnot [System.Collections.IDictionary] -or
@@ -143,16 +145,21 @@ function Test-SameModel($cache,$p) {
     } catch { return $false }
 }
 
-function Get-EnglishPrompt($p,$state) {
-    Assert-OllamaFree
-    $state.step = '整理提示詞'
-    $ollama = $endpoints.Ollama
-    $tags = Read-LocalApi "$ollama/api/tags" 10
+function Get-PromptModel {
+    $tags = Read-LocalApi "$($endpoints.Ollama)/api/tags" 10
     $model = $tags.models | Where-Object name -eq $promptModel
     $protected = @($tags.models | Where-Object name -in 'gemma3:4b','qwen3-embedding:0.6b')
     if (!$model -or $promptModel -match 'cloud' -or $model.remote_host -or $model.digest -in $protected.digest) {
         throw "請在 Ollama 確認本機提示詞模型 $promptModel 已安裝且未受保護。"
     }
+    return $model
+}
+
+function Get-EnglishPrompt($p,$state) {
+    Assert-OllamaFree
+    $state.step = '整理提示詞'
+    $ollama = $endpoints.Ollama
+    $null=Get-PromptModel
     $instruction = 'Turn the supplied image description into one concise image prompt in English. Faithfully preserve the described subjects, colors, appearance, composition and background. Do not invent changes or missing details. Output only the prompt.'
     if ($p.source) { $instruction = 'Translate this image editing instruction into concise English. Preserve the requested change exactly. Return only the instruction.' }
     if ($p.video) {
@@ -223,19 +230,26 @@ function Wait-Image($jobId,$state) {
 
 function Invoke-ImageTask($root,$config,$p,$state,$cache=@{}) {
     $ErrorActionPreference='Stop'
-    $promptModel = 'huihui_ai/qwen3-vl-abliterated:4b-instruct'
     try {
         Assert-Settings $p
         $relay=$p.video -and !$p.source
         if ($relay) { $state.phase='1/2 生成第一格' }
         Assert-IdleQueue
+        Release-DiscussionModel $cache
         $needsChat=$relay -or (!$p.final.Trim() -and $p.translate)
         if ($needsChat -or !(Test-SameModel $cache $p)) {
             $cache.job=$null
             Release-ComfyModels
         }
         if ($needsChat) {
-            try { $translated=Get-EnglishPrompt $p $state }
+            try {
+                $inputPrompt=$p
+                if ($relay -and $p.final.Trim()) {
+                    $inputPrompt=$p.Clone()
+                    $inputPrompt.prompt=$p.final
+                }
+                $translated=Get-EnglishPrompt $inputPrompt $state
+            }
             catch { $state.retry=$true; throw }
             if ($relay) {
                 $first=@{prompt=$p.prompt;final=$translated.still;private=$p.private;source='';seed=$p.seed
