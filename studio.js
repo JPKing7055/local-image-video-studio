@@ -106,8 +106,8 @@ function update() {
   $('back').disabled=$('seedChoice').disabled=$('usePrompt').disabled=busy;
   for(const id of ['videoResolution','frames','steps','decoder','seed']) $(id).disabled=busy||movie;
   $('steps').disabled=busy||videoMode;
-  $('chatText').disabled=$('chatSend').disabled=$('chatClear').disabled=busy;
-  $('chatCompile').disabled=busy||!turns.length;
+  $('chatFixed').disabled=$('chatText').disabled=$('chatSend').disabled=$('chatClear').disabled=busy;
+  updateFixed();
   $('chatStop').disabled=!discussionJob||discussionJob.stopping;
   $('discuss').disabled=busy&&!discussionJob;
   if(videoMode) syncVideoOptions();
@@ -115,6 +115,12 @@ function update() {
   updateManagement();
 }
 
+function updateFixed() {
+  const fixed=$('chatFixed').value;
+  $('fixedCount').textContent=fixed.length+' / 1200 字';
+  $('chatCompile').disabled=busy||(!turns.length&&!fixed.trim());
+}
+$('chatFixed').oninput=updateFixed;
 function showChatStatus(text,error=false) {
   $('chatStatus').textContent=text;
   $('chatStatus').classList.toggle('error',error);
@@ -148,18 +154,20 @@ function discussionMode() {
 async function discuss(compile) {
   if(busy) return;
   const text=$('chatText').value.trim();
+  const fixed=$('chatFixed').value;
+  if(fixed.length>1200) return showChatStatus('固定設定最多 1200 字，請縮短後再試。',true);
   if(text.length>2000) return showChatStatus('每則訊息限 2000 字，請縮短後再送出。',true);
   if(compile && text) return showChatStatus('請先送出或清空尚未送出的訊息。',true);
-  if(compile?!turns.length:!text) return showChatStatus('請先輸入討論內容。',true);
+  if(compile?(!turns.length&&!fixed.trim()):!text) return showChatStatus('請先輸入討論內容。',true);
   const mode=compile?discussionMode():'chat';
-  const context=recentTurns(turns,text.length);
+  const context=recentTurns(turns,fixed.length+text.length);
   const job=discussionJob={};
   busy=true;
   update();
   renderTurns(text);
   showChatStatus('準備中…');
   try {
-    const start=await api('discuss',{text,mode,turns:context});
+    const start=await api('discuss',{text,mode,fixed,turns:context});
     job.token=start.token;
     if(job.stopping) await stopDiscussion(job);
     while(discussionJob===job) {
@@ -170,6 +178,8 @@ async function discuss(compile) {
         if(state.error) throw new Error(state.error);
         if(!state.answer) throw new Error('沒有收到回覆，請再試一次。');
         if(compile) {
+          if(context.length<turns.length) $('chatTrimmed').hidden=false;
+          turns=context;
           if($('final').value.trim()&&!window.confirm('最終提示詞已有內容，要覆蓋嗎？')) {
             return showChatStatus('已保留原本的最終提示詞。');
           }
@@ -178,7 +188,7 @@ async function discuss(compile) {
           $('advanced').setAttribute('aria-expanded','true');
           showChatStatus('已填入最終提示詞，請確認後再手動生成。');
         } else {
-          const next=recentTurns([...context,{user:text,reply:state.answer}]);
+          const next=recentTurns([...context,{user:text,reply:state.answer}],fixed.length);
           if(next.length<turns.length+1) $('chatTrimmed').hidden=false;
           turns=next;
           $('chatText').value='';
@@ -215,13 +225,14 @@ $('discuss').onclick=()=>{
   if(!$('discussion').hidden) $('chatText').focus();
 };
 $('chatSend').onclick=()=>discuss(false);
-$('chatText').onbeforeinput=e=>{
-  const field=$('chatText');
+function limitDiscussionInput(field,e) {
   if(e.data && field.value.length+e.data.length-(field.selectionEnd-field.selectionStart)>field.maxLength) {
     e.preventDefault();
-    showChatStatus('每則訊息限 2000 字，請縮短後再輸入。',true);
+    showChatStatus(field===$('chatFixed')?'固定設定最多 1200 字，請縮短後再輸入。':'每則訊息限 2000 字，請縮短後再輸入。',true);
   }
-};
+}
+$('chatText').onbeforeinput=e=>limitDiscussionInput($('chatText'),e);
+$('chatFixed').onbeforeinput=e=>limitDiscussionInput($('chatFixed'),e);
 $('chatCompile').onclick=()=>discuss(true);
 $('chatStop').onclick=()=>stopDiscussion(discussionJob);
 $('chatClear').onclick=()=>{
@@ -229,6 +240,8 @@ $('chatClear').onclick=()=>{
   turns=[]; $('chatText').value=''; renderTurns(); showChatStatus('已清除對話。'); update();
 };
 window.onpagehide=()=>{
+  $('chatFixed').value='';
+  $('fixedPanel').open=false;
   $('chatTrimmed').hidden=true;
   if(discussionJob?.token) fetch('/api/discuss-stop',{method:'POST',keepalive:true,
     headers:{'Content-Type':'application/json','X-Studio':session},body:JSON.stringify({token:discussionJob.token})}).catch(()=>{});

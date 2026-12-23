@@ -36,7 +36,11 @@ button:disabled,select:disabled,input:disabled{opacity:.6;cursor:default}
 #dialogue{max-height:30vh;overflow:auto;display:flex;flex-direction:column;gap:8px;margin:12px 0}
 #dialogue p{color:var(--ink);background:#f1f4f2;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere;max-width:90%;border-radius:12px;padding:9px 12px}
 #dialogue .mine{background:#deeee6;align-self:flex-end}
-#chatText{background:#f7f9f7;border-radius:10px;padding:10px;margin-bottom:12px}
+#fixedPanel{margin-top:12px;padding:8px 12px;border:1px solid var(--line);border-radius:10px}
+#fixedCount{float:right;font-size:14px;color:var(--soft)}
+#fixedHelp{margin:6px 0}
+#chatText,#chatFixed{background:#f7f9f7;border-radius:10px;padding:10px}
+#chatText{margin-bottom:12px}
 #chatSend,#discuss[aria-expanded=true]{background:var(--green);color:white}
 #chatCompile{margin-left:auto;color:var(--green);border-color:#bed4c9}
 #chatStatus:not(:empty){margin-top:10px}

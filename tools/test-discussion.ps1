@@ -40,6 +40,37 @@ Check ((@($rules|Sort-Object -Unique)).Count -eq 4) '四種整理模式分別處
 $body.mode='other'
 Reject {New-DiscussionRequest $body} '拒絕任意模式'
 
+$fixedBody=@{mode='chat';text='z'*2000;fixed='p'*1200;turns=@(@{user='x'*1000;reply='y'*300})}
+$fixedRequest=New-DiscussionRequest $fixedBody
+Check ($fixedRequest.messages[-1].content.Contains($fixedBody.fixed) -and
+    !$fixedRequest.messages[0].content.Contains($fixedBody.fixed)) '固定設定以使用者內容送出，合計 4500 字'
+$fixedBody.turns[0].reply+='y'
+Reject {New-DiscussionRequest $fixedBody} '固定設定計入總長度'
+$fixedBody.turns=@()
+$fixedBody.fixed+='p'
+Reject {New-DiscussionRequest $fixedBody} '拒絕 1201 字固定設定'
+$fixedBody.fixed=@('x','y')
+Reject {New-DiscussionRequest $fixedBody} '拒絕非字串固定設定'
+$fixedBody.fixed='p'*1200
+$fixedBody.text=''
+foreach($mode in 'image','edit','video','motion'){
+    $fixedBody.mode=$mode
+    $request=New-DiscussionRequest $fixedBody
+    $rules=$request.messages[0].content
+    Check ($request.messages[-1].content.Contains($fixedBody.fixed) -and $rules -match '\bwoman\b' -and
+        $rules -match '\bman\b' -and $rules -match 'hairstyle, hair color' -and $rules -match 'art style') "$mode 保留固定設定與人物細節指示"
+}
+
+$fixedBody.fixed='女性'
+$femaleRequest=New-DiscussionRequest $fixedBody
+Reject {Assert-DiscussionSubject $femaleRequest.messages 'A person.'} '明確指定女性時拒絕人物泛稱'
+Assert-DiscussionSubject $femaleRequest.messages 'A woman.'
+$fixedBody.fixed=''
+$fixedBody.turns=@(@{user='男性';reply='女性'})
+$maleRequest=New-DiscussionRequest $fixedBody
+Reject {Assert-DiscussionSubject $maleRequest.messages 'A woman.'} '男性須有獨立單字 man，且不採用助手的性別建議'
+Assert-DiscussionSubject $maleRequest.messages 'A man.'
+
 # 僅連到測試用回環連接埠，不傳送真實對話。
 $cancel=[Threading.CancellationTokenSource]::new()
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -94,6 +125,10 @@ $answer='A'*1001
 $state=@{}
 Invoke-Discussion $req chat $state $cache $cancel
 Check (!$state.answer -and $state.error) '一般聊天仍限制 1000 字元'
+$answer='An original character.'
+$state=@{}
+Invoke-Discussion $compile motion $state $cache $cancel
+Check (!$state.answer -and $state.error -match '泛稱') '阻止整理結果含禁用泛稱'
 $own=$cache.chat
 $models=@(@{name=$promptModel;digest='local';expires_at=[datetimeoffset]::Now.AddMinutes(8)})
 Reject {Release-DiscussionModel $cache} '同一模型被接手時不卸載'

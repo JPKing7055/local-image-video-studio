@@ -78,6 +78,56 @@ test('討論限制輪數，四種整理只填入提示詞，覆蓋前確認，�
   assert.equal(get('chatTrimmed').hidden,true);
 });
 
+test('固定設定每次附上、計入總長度，清除對話後保留，離頁清空',async()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+  assert.match(html,/<details id="fixedPanel">/);
+  assert.match(html,/id="chatFixed" autocomplete="off" maxlength="1200"/);
+  const sent=[];
+  const {get,window}=openStudio(async(url,options)=>{
+    if(url==='/api/history') return Response.json({items:[]});
+    if(url==='/api/discuss') {
+      sent.push(JSON.parse(options.body));
+      return Response.json({token:'test'});
+    }
+    return Response.json({busy:false,answer:'r'.repeat(100)});
+  });
+  const fixed=get('chatFixed');
+  fixed.value='p'.repeat(1200);
+  fixed.oninput();
+  assert.equal(get('fixedCount').textContent,'1200 / 1200 字');
+  for(let i=0;i<12;i++) {
+    get('chatText').value=String(i);
+    await get('chatSend').onclick();
+  }
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).mode,'image');
+  assert.equal(sent.at(-1).turns.length,10);
+  assert.equal(sent.at(-1).turns[0].user,'2');
+  assert.ok(sent.every(x=>x.fixed===fixed.value));
+  get('chatClear').onclick();
+  assert.equal(fixed.value,'p'.repeat(1200));
+  assert.equal(get('chatCompile').disabled,false);
+  fixed.value='';
+  fixed.oninput();
+  for(let i=0;i<2;i++) {
+    get('chatText').value='x'.repeat(1600);
+    await get('chatSend').onclick();
+  }
+  fixed.value='q'.repeat(1200);
+  fixed.oninput();
+  window.confirm=()=>true;
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).turns.length,1);
+  assert.equal(sent.at(-1).fixed,fixed.value);
+  assert.equal(get('chatTrimmed').hidden,false);
+  get('chatText').value='y'.repeat(1600);
+  await get('chatSend').onclick();
+  assert.equal(get('dialogue').children.length,2);
+  window.onpagehide();
+  assert.equal(fixed.value,'');
+  assert.equal(get('fixedCount').textContent,'0 / 1200 字');
+});
+
 test('長英文提示詞完整填入，超限提醒且原內容不變',async()=>{
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
   assert.match(html,/id="chatTrimmed"[^>]*hidden>較早的內容已不再參考，重要設定請重新說明</);

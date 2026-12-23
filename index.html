@@ -52,7 +52,12 @@
   <section id="discussion" aria-labelledby="discussionTitle" hidden>
     <h2 id="discussionTitle">討論提示詞</h2>
     <p>每則訊息最多 2000 字，一般回覆最多 1000 字元，整理後的英文提示詞最多 3000 字元。</p>
-    <p>對話只留在記憶體，保留最近 10 輪、雙方合計最多 4500 字。關閉或重新整理頁面後即消失。</p>
+    <p>保留最近 10 輪，含固定設定共 4500 字。內容只留在記憶體，關閉或重新整理頁面即清空。</p>
+    <details id="fixedPanel">
+      <summary>固定設定 <span id="fixedCount">0 / 1200 字</span></summary>
+      <p id="fixedHelp">每次聊天與整理都會附上，不受輪數限制。「清除對話」會保留這裡的內容。</p>
+      <textarea id="chatFixed" autocomplete="off" maxlength="1200" rows="3" aria-label="固定設定" aria-describedby="fixedHelp" placeholder="填入要一直保留的人物、服裝、畫風等設定…"></textarea>
+    </details>
     <p id="chatTrimmed" role="status" hidden>較早的內容已不再參考，重要設定請重新說明</p>
     <div id="dialogue" role="log" aria-label="討論內容"></div>
     <textarea id="chatText" autocomplete="off" maxlength="2000" rows="2" aria-label="討論訊息" placeholder="想先聊聊畫面、動作或鏡頭嗎？"></textarea>
