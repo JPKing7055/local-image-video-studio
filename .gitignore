@@ -31,3 +31,4 @@ logs/
 *.webm
 *.avi
 *.mkv
+/.studio/

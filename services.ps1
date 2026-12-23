@@ -1,6 +1,8 @@
 $studioUrl = 'http://127.0.0.1:8795/'
 $endpoints = [ordered]@{ Ollama='http://127.0.0.1:11434'; ComfyUI='http://127.0.0.1:8189' }
 
+. "$PSScriptRoot\ownership.ps1"
+
 function Initialize-Works($path) {
     if ($path -notmatch '^[a-z]:[\\/]') { throw '請將 worksDir 設為本機磁碟的完整路徑。' }
     $root = [IO.Path]::GetFullPath($path)
@@ -38,7 +40,7 @@ function Test-ListeningPort($port) {
 function Start-LocalService($name, $config, $owned) {
     if (Test-ServiceReady $name) { return }
     $port = ([uri]$endpoints[$name]).Port
-    if (Test-ListeningPort $port) {
+    if ($owned[$name] -or (Test-ListeningPort $port)) {
         Write-Host "$name 的連接埠 $port 使用中，等待既有服務回應。"
     } else {
         $spec = $config.ollama
@@ -56,8 +58,6 @@ function Start-LocalService($name, $config, $owned) {
         $info = [Diagnostics.ProcessStartInfo]::new($exe)
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
-        $info.RedirectStandardError = $true
-        $info.RedirectStandardOutput = $true
         foreach ($arg in $spec.args) { $info.ArgumentList.Add($arg) }
         if ($name -eq 'ComfyUI') {
             $info.WorkingDirectory = $spec.dir
@@ -67,8 +67,7 @@ function Start-LocalService($name, $config, $owned) {
         }
         try {
             $owned[$name] = [Diagnostics.Process]::Start($info)
-            $owned[$name].BeginErrorReadLine()
-            $owned[$name].BeginOutputReadLine()
+            Save-ServiceOwner $name $owned[$name] $exe
         }
         catch { throw "無法執行 $name，請檢查 $exe 的路徑和執行權限。" }
     }
@@ -79,33 +78,6 @@ function Start-LocalService($name, $config, $owned) {
         Start-Sleep -Milliseconds 700
     } while ([datetime]::UtcNow -lt $limit)
     throw "$name 啟動失敗。請確認連接埠 $port 沒有被其他程式占用，並檢查 config.local.json 的啟動參數。"
-}
-
-function Stop-OwnedServices($owned) {
-    foreach ($name in $owned.Keys) {
-        $process = $owned[$name]
-        if ($process.HasExited) { continue }
-        try {
-            if (Test-ServiceReady $name) {
-                if ($name -eq 'ComfyUI') {
-                    $queue = Read-LocalApi "$($endpoints.ComfyUI)/queue"
-                    if ($null -eq $queue.queue_running -or $null -eq $queue.queue_pending -or
-                        $queue.queue_running.Count -or $queue.queue_pending.Count) {
-                        Write-Host 'ComfyUI 可能仍有任務，已保留程式。'
-                        continue
-                    }
-                } else {
-                    $state = Read-LocalApi "$($endpoints.Ollama)/api/ps"
-                    if ($null -eq $state.models -or $state.models.Count) {
-                        Write-Host 'Ollama 可能仍在使用模型，已保留程式。'
-                        continue
-                    }
-                }
-            }
-            $process.Kill()
-            $null = $process.WaitForExit(5000)
-        } catch { Write-Host "無法安全關閉 $name，請檢查服務狀態。" }
-    }
 }
 
 function Get-Workflows($nodes, $dir) {

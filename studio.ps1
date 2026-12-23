@@ -3,6 +3,7 @@ param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\services.ps1"
 $owned = @{}
+$sessionLock = $null
 $server = [Net.HttpListener]::new()
 $failure = '請檢查 config.local.json 的格式及路徑。'
 
@@ -54,6 +55,17 @@ try {
         }
         throw $failure
     }
+    $failure = '無法建立服務監控，請檢查專案資料夾權限。'
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        try { $sessionLock = Open-SessionLock; break }
+        catch [IO.IOException] { Start-Sleep -Milliseconds 200 }
+    }
+    if (!$sessionLock) { throw '上次啟動仍在清理，請稍後再試。' }
+    $sessionLock.SetLength(0)
+    $sessionLock.WriteByte(1)
+    $sessionLock.Flush()
+    Restore-Services $config $owned
+    Start-ExitWatcher
     foreach ($name in $endpoints.Keys) {
         $failure = "請檢查 $name 的安裝位置和本機連接埠。"
         Write-Host "正在檢查 $name …"
@@ -79,7 +91,7 @@ try {
             foreach ($name in $endpoints.Keys) { Start-LocalService $name $config $secondLaunch }
             if ($secondLaunch.Count) { throw '重複啟動了本機服務。' }
             Write-Host '再次檢查時未重複啟動服務。'
-        } finally { Stop-OwnedServices $secondLaunch }
+        } finally { Stop-OwnedServices $secondLaunch $config }
         $client = [Net.Http.HttpClient]::new()
         $test = $client.GetStringAsync($studioUrl)
         if (!$pending.Wait(10000)) { throw '狀態頁連線逾時，請檢查 8795。' }
@@ -106,5 +118,10 @@ try {
     exit 1
 } finally {
     $server.Close()
-    Stop-OwnedServices $owned
+    if ($sessionLock) {
+        try {
+            Stop-OwnedServices $owned $config
+            $sessionLock.SetLength(0)
+        } finally { $sessionLock.Dispose() }
+    }
 }

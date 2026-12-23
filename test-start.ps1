@@ -51,3 +51,57 @@ $failed = $false
 try { Start-LocalService ComfyUI @{comfy=@{dir=$PSScriptRoot;exe='missing.exe'}} $owned }
 catch { $failed = $_.Exception.Message -like '*找不到 ComfyUI*config.local.json*' }
 Assert-Result $failed '啟動失敗說明服務與修正方法'
+
+$bat = [IO.File]::ReadAllBytes("$PSScriptRoot\start.bat")
+Assert-Result (!( $bat -gt 127 ) -and [Text.Encoding]::ASCII.GetString($bat) -notmatch '(?<!\r)\n|\r(?!\n)') '啟動檔只含 ASCII 且換行為 CRLF'
+$helper = [IO.File]::ReadAllBytes("$PSScriptRoot\missing-pwsh.ps1")
+Assert-Result (($helper[0..2] -join ',') -eq '239,187,191') '中文提示檔含 UTF-8 BOM'
+
+$stateDir = [IO.Directory]::CreateDirectory("$PSScriptRoot\.studio\test-$PID").FullName
+$self = [Diagnostics.Process]::GetCurrentProcess()
+$config = @{ollama=@{exe=$self.MainModule.FileName}}
+Save-ServiceOwner Ollama $self $config.ollama.exe
+$restored = @{}
+Restore-Services $config $restored
+Assert-Result ($restored.Ollama.Id -eq $PID) '重新辨認同一個服務程序'
+$file = "$stateDir\Ollama.json"
+foreach ($field in 'started','path','id') {
+    Save-ServiceOwner Ollama $self $config.ollama.exe
+    $record = Get-Content -Raw $file | ConvertFrom-Json
+    $record.$field = '0'
+    $record | ConvertTo-Json | Set-Content $file
+    Assert-Result (!(Find-ServiceOwner Ollama $config)) "拒絕身分不符的程序（$field）"
+}
+[IO.File]::Delete($file)
+[IO.Directory]::Delete($stateDir)
+
+function Read-LocalApi { return $mockState }
+$mockState = @{ queue_running=@(1); queue_pending=@(); models=@(1) }
+Assert-Result (!(Test-ServiceIdle ComfyUI) -and !(Test-ServiceIdle Ollama)) '保留忙碌服務'
+$mockState = @{ queue_running=@(); queue_pending=@(1) }
+Assert-Result (!(Test-ServiceIdle ComfyUI) -and !(Test-ServiceIdle Ollama)) '有排隊任務或狀態不明時保留服務'
+$mockState = @{ queue_running=@(); queue_pending=@(); models=@() }
+Assert-Result ((Test-ServiceIdle ComfyUI) -and (Test-ServiceIdle Ollama)) '辨識閒置服務'
+
+# 以獨立測試程序模擬服務，確認重新啟動後仍能只清理自己的程序。
+function Get-NetTCPConnection { return @{OwningProcess=$child.Id} }
+$null = [IO.Directory]::CreateDirectory($stateDir)
+$config = @{ollama=@{exe="$PSHOME\pwsh.exe"}; comfy=@{dir=$PSHOME;exe='pwsh.exe'}}
+foreach ($name in 'ComfyUI','Ollama') {
+    $child = Start-Process "$PSHOME\pwsh.exe" -WindowStyle Hidden -ArgumentList '-NoProfile -Command "Start-Sleep 60"' -PassThru
+    try {
+        Save-ServiceOwner $name $child "$PSHOME\pwsh.exe"
+        Start-Sleep -Milliseconds 400
+        $mockState = @{ queue_running=@(1); queue_pending=@(); models=@(1) }
+        Stop-OwnedServices @{$name=$child} $config
+        Assert-Result (!$child.HasExited) "$name 忙碌時保留測試程序"
+        $next = @{}
+        Restore-Services $config $next
+        $mockState = @{ queue_running=@(); queue_pending=@(); models=@() }
+        Stop-OwnedServices $next $config
+        Assert-Result ($child.WaitForExit(2000) -and !(Test-Path "$stateDir\$name.json")) "$name 重新辨認後可在閒置時關閉測試程序"
+    } finally {
+        if (!$child.HasExited) { $child.Kill() }
+    }
+}
+[IO.Directory]::Delete($stateDir)
