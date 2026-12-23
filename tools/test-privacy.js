@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const {test} = require('node:test');
 
 // 直接執行工作室的前端事件處理，只替換瀏覽器與本機 API。
-function openStudio() {
+function openStudio(fetch = async()=>({ok:true, json:async()=>({items:[]}), blob:async()=>({})})) {
   const elements = new Map();
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
@@ -20,11 +20,27 @@ function openStudio() {
     window:{}, sessionStorage:{getItem:()=>null},
     IntersectionObserver:class {disconnect(){}},
     URL:{createObjectURL:()=> 'blob:test', revokeObjectURL(){}},
-    fetch:async()=>({ok:true, json:async()=>({items:[]}), blob:async()=>({})})
+    fetch
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../studio.js'),'utf8'),context);
-  return {get, select:context.select, request:context.request};
+  return {get, api:context.api, select:context.select, request:context.request};
 }
+
+test('縮圖和原圖以 Blob 讀取，歷史與錯誤仍以 JSON 解析',async()=>{
+  const {api}=openStudio(async url=>{
+    if(url==='/api/history') return Response.json({items:[]});
+    if(url==='/api/missing') return Response.json({error:'找不到圖片'},{status:404});
+    return new Response(Uint8Array.of(137,80,78,71),{headers:{'Content-Type':'image/png'}});
+  });
+  for(const action of ['thumb','image']) {
+    const result=await api(action,{id:'demo'});
+    assert.ok(result instanceof Blob);
+    assert.equal(result.type,'image/png');
+    assert.deepEqual(new Uint8Array(await result.arrayBuffer()),Uint8Array.of(137,80,78,71));
+  }
+  assert.deepEqual(await api('history'),{items:[]});
+  await assert.rejects(api('missing'),/找不到圖片/);
+});
 
 test('移除圖片及選取一般作品保留私人狀態，重啟後恢復關閉',async()=>{
   const {get,select,request}=openStudio();

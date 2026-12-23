@@ -11,7 +11,7 @@ async function api(action, data={}) {
     body:JSON.stringify(data), cache:'no-store'
   });
   if(!res.ok) throw new Error((await res.json()).error);
-  return action==='image' ? res.blob() : res.json();
+  return action==='image'||action==='thumb' ? res.blob() : res.json();
 }
 function tell(text='',error=false) {
   $('notice').classList.toggle('error',error);
