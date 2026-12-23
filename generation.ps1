@@ -1,0 +1,215 @@
+. "$PSScriptRoot\storage.ps1"
+
+function Assert-Settings($p) {
+    if ($p -isnot [System.Collections.IDictionary] -or
+        ($p.Keys | Where-Object { $_ -cnotin 'prompt','final','source','private','resolution','steps','seed','decoder','base','lora','strength','translate' }) -or
+        $p.prompt -isnot [string] -or !$p.prompt.Trim() -or $p.prompt.Length -gt 8000 -or
+        $p.final -isnot [string] -or $p.final.Length -gt 8000 -or $p.source -isnot [string] -or
+        $p.private -isnot [bool] -or $p.lora -isnot [bool] -or $p.translate -isnot [bool] -or
+        $p.decoder -isnot [string] -or $p.decoder -cnotin 'full','tiled' -or
+        $p.base -isnot [string] -or $p.base -cnotin 'qwen21','nqa-v1' -or ($p.lora -and !$p.source)) {
+        throw '請檢查圖片設定及提示詞（1 至 8000 字），LoRA 僅支援改圖。'
+    }
+    if ($null -eq $p.seed) { $p.seed = Get-Random -Minimum 0 -Maximum 2147483647 }
+    foreach ($key in 'seed','resolution','steps','strength') {
+        $n = $p[$key]
+        if (($n -isnot [long] -and $n -isnot [int] -and $n -isnot [double]) -or
+            ![double]::IsFinite($n) -or ($key -ne 'strength' -and $n -ne [Math]::Truncate([double]$n))) {
+            throw '進階設定數字不正確。'
+        }
+    }
+    if ($p.resolution -notin 512,768 -or $p.steps -lt 4 -or $p.steps -gt 40 -or
+        $p.seed -lt 0 -or $p.seed -gt 2147483647 -or $p.strength -lt 0 -or $p.strength -gt 2) {
+        throw '尺寸可選 512 或 768，步數 4 到 40，種子 0 到 2147483647，強度 0 到 2。'
+    }
+}
+
+function New-ImageGraph($p,$jobId,$imageName) {
+    $mode = if ($p.source) { 'edit' } else { 'text' }
+    $graph = Get-Content -Raw "$PSScriptRoot\workflows\comfyui\qwen-image21-$mode.api.json" | ConvertFrom-Json -AsHashtable
+    if ($p.base -eq 'nqa-v1') { $graph.'1'.inputs.unet_name = 'NQA_V1_fp16.safetensors' }
+    if ($p.lora) {
+        $graph['9'] = @{class_type='LoraLoaderModelOnly';inputs=@{model=@('1',0);lora_name='qwen21_edit_v1.safetensors';strength_model=$p.strength}}
+        $graph.'5'.inputs.model = @('9',0)
+    }
+    $graph.'4'.inputs.prompt = $p.final
+    $graph.'4'.inputs.resolution = $p.resolution
+    $graph.'5'.inputs.steps = $p.steps
+    $graph.'5'.inputs.seed = $p.seed
+    $graph.'7'.inputs.filename_prefix = "LocalStudio/$jobId"
+    if ($p.source) {
+        $graph.'8'.inputs.image = $imageName
+        $graph.'4'.inputs.prompt = "Edit <image1> according to the following instruction: " + $p.final + " Preserve all details of <image1> that the instruction does not explicitly ask to change. Do not redesign or restyle unmentioned areas."
+    }
+    if ($p.decoder -eq 'full') { $graph['6'] = @{class_type='VAEDecode';inputs=@{samples=@('5',0);vae=@('3',0)}} }
+    return $graph
+}
+
+function Send-LocalJson($url,$body,$timeout=30) {
+    $json = $body | ConvertTo-Json -Compress -Depth 30
+    Invoke-RestMethod -NoProxy -MaximumRedirection 0 -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec $timeout
+}
+
+function Assert-IdleQueue {
+    $q = Read-LocalApi "$($endpoints.ComfyUI)/queue" 10
+    if ($q.queue_running -isnot [array] -or $q.queue_pending -isnot [array] -or
+        $q.queue_running.Count -or $q.queue_pending.Count) { throw 'ComfyUI 正忙或佇列狀態不明，請稍後再試。' }
+}
+
+function Assert-OllamaFree([switch]$AllowOffline) {
+    if ($AllowOffline -and !(Test-ListeningPort ([uri]$endpoints.Ollama).Port)) { return }
+    $models = Read-LocalApi "$($endpoints.Ollama)/api/ps" 10
+    if ($models.models -isnot [array]) { throw '無法確認 Ollama 使用狀態。' }
+    # 包含別名及其他專案的模型一律不卸載。
+    foreach ($m in $models.models) {
+        if ($null -eq $m.size_vram -or $m.size_vram -gt 0 -or $m.name -eq $promptModel) {
+            throw 'Ollama 已載入模型，為保護其他工作已暫停。請等模型閒置釋放後再試。'
+        }
+    }
+}
+
+function Get-EnglishPrompt($p,$state) {
+    $base = $endpoints.ComfyUI
+    Assert-IdleQueue
+    Assert-OllamaFree
+    $null = Send-LocalJson "$base/free" @{unload_models=$true;free_memory=$true}
+    for ($i=0;$i -lt 60;$i++) {
+        Start-Sleep -Milliseconds 500
+        Assert-IdleQueue
+        $stats = Read-LocalApi "$base/system_stats" 10
+        $gpu = $stats.devices | Where-Object type -eq cuda | Select-Object -First 1
+        if ($null -ne $gpu.torch_vram_total -and $gpu.torch_vram_total -le 134217728) { break }
+    }
+    if ($i -eq 60) { throw 'ComfyUI 尚未釋放顯存，請稍後再試。' }
+    $state.step = '整理提示詞'
+    $ollama = $endpoints.Ollama
+    $tags = Read-LocalApi "$ollama/api/tags" 10
+    $model = $tags.models | Where-Object name -eq $promptModel
+    $protected = @($tags.models | Where-Object name -in 'gemma3:4b','qwen3-embedding:0.6b')
+    if (!$model -or $promptModel -match 'cloud' -or $model.remote_host -or $model.digest -in $protected.digest) {
+        throw "請在 Ollama 確認本機提示詞模型 $promptModel 已安裝且未受保護。"
+    }
+    $instruction = 'Turn the supplied image description into one concise image prompt in English. Faithfully preserve the described subjects, colors, appearance, composition and background. Do not invent changes or missing details. Output only the prompt.'
+    if ($p.source) { $instruction = 'Translate this image editing instruction into concise English. Preserve the requested change exactly. Return only the instruction.' }
+    $reply = Send-LocalJson "$ollama/api/chat" @{
+        model=$promptModel; stream=$false; keep_alive=0
+        messages=@(@{role='system';content=$instruction},@{role='user';content=$p.prompt})
+        options=@{temperature=0.2;num_predict=400;num_ctx=2048}
+    } 240
+    $text = ([string]$reply.message.content).Trim()
+    if (!$reply.done -or !$text -or $text.Length -gt 8000) { throw 'Ollama 沒有傳回完整提示詞。' }
+    $state.step = '切換模型'
+    for ($i=0;$i -lt 40;$i++) {
+        try { Assert-OllamaFree; return $text } catch { Start-Sleep -Milliseconds 500 }
+    }
+    throw 'Ollama 尚未釋放顯存，請稍後再試。'
+}
+
+function Wait-Image($jobId,$state) {
+    $base = $endpoints.ComfyUI
+    $missing = 0
+    $unreachable = 0
+    while ($true) {
+        Start-Sleep -Seconds 1
+        try {
+            $entry = (Read-LocalApi "$base/history/$jobId" 15).$jobId
+            if (!$entry) { $queue = Read-LocalApi "$base/queue" 15 }
+            $unreachable = 0
+        } catch {
+            $state.step = '等待 ComfyUI 回應（不重送）'
+            if (++$unreachable -ge 20) { throw "無法確認任務 $jobId，未重送。請先檢查 ComfyUI 佇列與歷史。" }
+            continue
+        }
+        if ($entry) {
+            if ($entry.status.status_str -eq 'error' -or !$entry.status.completed) {
+                if (($entry.status.messages | ConvertTo-Json -Depth 4 -WarningAction SilentlyContinue) -match 'out.of.memory|outofmemory') {
+                    throw '顯存不足，請使用 512 尺寸和分塊解碼。'
+                }
+                throw 'ComfyUI 生成失敗或遭中斷，請檢查模型與顯存。'
+            }
+            return $entry.outputs.'7'.images[0]
+        }
+        if ($queue.queue_running | Where-Object { $_[1] -eq $jobId }) { $state.step = '生成中'; $missing=0 }
+        elseif ($queue.queue_pending | Where-Object { $_[1] -eq $jobId }) { $state.step = '排隊'; $missing=0 }
+        elseif (++$missing -ge 30) { throw "查不到任務 $jobId，未重送。請先確認 ComfyUI 佇列和歷史。" }
+    }
+}
+
+function Invoke-ImageTask($root,$config,$p,$state) {
+    $ErrorActionPreference='Stop'
+    $promptModel = 'huihui_ai/qwen3-vl-abliterated:4b-instruct'
+    $base = $endpoints.ComfyUI
+    $dir = Join-Path $config.comfy.dir 'ComfyUI'
+    $jobId = [guid]::NewGuid().ToString()
+    $state.job = $jobId
+    $state.step = '切換模型'
+    $state.retry = $false
+    $failure = '請檢查本機服務與模型設定。'
+    try {
+        Assert-Settings $p
+        $imageName = ''
+        if ($p.source) {
+            $source = Read-Work $root $p.source
+            $p.private = $p.private -or $source.private
+            $imageName = "LocalStudio-$jobId.$($source.ext)"
+        }
+        $graph = New-ImageGraph $p $jobId $imageName
+        $info = Read-LocalApi "$base/object_info" 60
+        $folders = @{unet_name='diffusion_models';clip_name='text_encoders';vae_name='vae';lora_name='loras'}
+        foreach ($node in $graph.Values) {
+            $type=$node.class_type
+            if (!$info.$type) { throw "缺少節點 $type，請檢查 ComfyUI 安裝。" }
+            foreach ($key in $folders.Keys) {
+                $name=$node.inputs[$key]
+                if (!$name) { continue }
+                $field=$info.$type.input.required.$key
+                $choices=$field[0]
+                if ($choices -is [string]) { $choices=$field[1].options }
+                if ($name -notin $choices) { throw "缺少 $name，請放入 $dir\models\$($folders[$key])\" }
+            }
+        }
+        if (!$p.final.Trim()) {
+            if ($p.translate) {
+                try { $p.final = Get-EnglishPrompt $p $state }
+                catch { $state.retry=$true; $failure='Ollama 整理失敗，請確認服務及模型。'; throw }
+            } else { $p.final = $p.prompt.Trim() }
+        }
+        $graph = New-ImageGraph $p $jobId $imageName
+        Assert-OllamaFree -AllowOffline
+        Assert-IdleQueue
+        if ($imageName) {
+            # 本機以不覆寫方式放入專屬檔案，避免上傳端重新命名。
+            $inputPath = Join-Path "$dir\input" $imageName
+            $picture = Read-Picture $root $source
+            Test-PictureBytes $picture $source.ext
+            Write-Verified $inputPath $picture
+        }
+        $state.step='排隊'
+        $failure="任務 $jobId 狀態不明，請先檢查 ComfyUI，未自動重送。"
+        try {
+            $reply = Send-LocalJson "$base/prompt" @{prompt_id=$jobId;client_id="studio-$jobId";prompt=$graph}
+        } catch {
+            if ($_.Exception.Response.StatusCode -eq 400) { throw 'ComfyUI 拒絕工作流，請確認節點、模型與尺寸。' }
+            $state.step='確認提交結果（不重送）'
+        }
+        if ($reply.prompt_id -and $reply.prompt_id -ne $jobId) { throw 'ComfyUI 回傳的任務編號不符，已停止且未重送。' }
+        $file = Wait-Image $jobId $state
+        $state.step='存檔'
+        $failure='存檔失敗，原檔保留在 ComfyUI，請檢查作品資料夾權限與空間。'
+        if ($file.type -ne 'output' -or $file.subfolder -cne 'LocalStudio' -or
+            $file.filename -cnotmatch "\A${jobId}_[0-9]+_\.png\z") { throw '成品路徑不符合任務，未清理任何檔案。' }
+        $outputPath=Join-Path "$dir\output\LocalStudio" $file.filename
+        $item=@{id=New-WorkId;kind='images';ext='png';private=$p.private;settings=$p;source=$p.source}
+        Save-Work $root $item ([IO.File]::ReadAllBytes($outputPath))
+        $state.result=$item.id
+        try {
+            [IO.File]::Delete($outputPath)
+            if ($imageName) { [IO.File]::Delete($inputPath) }
+            $state.step='完成'
+        } catch { $state.step='已存檔，ComfyUI 暫存檔未完全清除。' }
+    } catch {
+        $state.step='失敗'
+        $state.error = if ($_.Exception -is [Management.Automation.RuntimeException] -and $_.Exception.Message -match '[一-龥]') { $_.Exception.Message } else { $failure }
+        if ($state.debug) { Write-Host $_.Exception.Message $_.ScriptStackTrace }
+    } finally { $state.finished=[datetimeoffset]::Now.ToUnixTimeMilliseconds() }
+}

@@ -1,0 +1,141 @@
+. "$PSScriptRoot\generation.ps1"
+$sessionId = [guid]::NewGuid().ToString('N')
+$taskState = [hashtable]::Synchronized(@{})
+$worker = $null
+
+function Update-Worker {
+    if ($script:worker -and $script:pendingTask.IsCompleted) {
+        try { $null = $script:worker.EndInvoke($script:pendingTask) }
+        catch { $taskState.error = '圖片處理程序中斷，請先查看 ComfyUI 任務狀態。' }
+        finally { $script:worker.Dispose(); $script:worker=$null }
+        if (!$taskState.finished) {
+            $taskState.step='失敗'
+            $taskState.error='圖片處理程序中斷，請先查看 ComfyUI 任務狀態。'
+            $taskState.finished=[datetimeoffset]::Now.ToUnixTimeMilliseconds()
+        }
+    }
+}
+
+function Start-ImageWorker($settings) {
+    Update-Worker
+    if ($script:worker) { throw '已有任務執行中，請等待完成。' }
+    Assert-Settings $settings
+    if ($settings.source) {
+        $source=Read-Work $works $settings.source
+        $settings.private=$settings.private -or $source.private
+    }
+    $script:taskState = [hashtable]::Synchronized(@{
+        token=[guid]::NewGuid().ToString('N');step='切換模型'
+        started=[datetimeoffset]::Now.ToUnixTimeMilliseconds()
+    })
+    $run = [PowerShell]::Create()
+    $null = $run.AddScript({
+        param($folder,$root,$config,$settings,$state)
+        $ErrorActionPreference='Stop'
+        . "$folder\services.ps1"
+        . "$folder\generation.ps1"
+        Invoke-ImageTask $root $config $settings $state
+    }.ToString()).AddArgument($PSScriptRoot).AddArgument($works).AddArgument($config).AddArgument($settings).AddArgument($taskState)
+    $script:pendingTask=$run.BeginInvoke()
+    $script:worker=$run
+    return @{token=$taskState.token}
+}
+
+function Read-JsonRequest($request) {
+    if ($request.HttpMethod -cne 'POST' -or $request.Headers['Origin'] -cne 'http://127.0.0.1:8795' -or
+        $request.ContentType -notmatch '^application/json(?:;\s*charset=utf-8)?$' -or
+        $request.Headers['X-Studio'] -cne $sessionId) { throw '請從工作室本機頁面操作。' }
+    $length=$request.ContentLength64
+    if ($length -lt 2 -or $length -gt 16777216) { throw '請求過大或內容長度不正確。' }
+    $buffer=[byte[]]::new($length)
+    $offset=0
+    while ($offset -lt $length) {
+        $n=$request.InputStream.Read($buffer,$offset,$length-$offset)
+        if (!$n) { throw '請求內容不完整。' }
+        $offset+=$n
+    }
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($buffer)
+    if (!$text.TrimStart().StartsWith('{')) { throw '內容必須是 JSON 物件。' }
+    return ($text | ConvertFrom-Json -AsHashtable -Depth 5)
+}
+
+function Invoke-Api($route,$body,$response) {
+    switch -CaseSensitive ($route) {
+        '/api/history' {
+            $list=@(Get-WorkList $works ($body.show -is [bool] -and $body.show) | Sort-Object {$_.created} -Descending)
+            return @{items=$list}
+        }
+        '/api/image' {
+            $item=Read-Work $works $body.id
+            $response.ContentType=if ($item.ext -eq 'jpg') {'image/jpeg'} else {'image/png'}
+            return ,(Read-Picture $works $item)
+        }
+        '/api/thumb' {
+            $response.ContentType='image/png'
+            return ,(Get-Thumbnail $works (Read-Work $works $body.id))
+        }
+        '/api/import' {
+            if ($body.private -isnot [bool] -or $body.ext -isnot [string] -or $body.ext -cnotin 'jpg','png' -or
+                $body.data -isnot [string]) { throw '請選擇 PNG 或 JPEG 圖片。' }
+            $item=@{id=New-WorkId;private=$body.private;kind='imports';ext=$body.ext;source=''}
+            Save-Work $works $item ([Convert]::FromBase64String($body.data))
+            return $item
+        }
+        '/api/start' { return Start-ImageWorker $body }
+        '/api/progress' {
+            Update-Worker
+            if (!$taskState.token -or $body.token -isnot [string] -or $body.token -cne $taskState.token) {
+                return @{busy=[bool]$script:worker}
+            }
+            $snapshot=$taskState.Clone()
+            if ($snapshot.result) { $snapshot.item=Read-Work $works $snapshot.result }
+            $snapshot.busy=[bool]$script:worker
+            return $snapshot
+        }
+        default { throw '不支援此操作。' }
+    }
+}
+
+function Show-Studio($context) {
+    $request=$context.Request
+    $response=$context.Response
+    $route=$request.RawUrl
+    $response.Headers['Cache-Control']='no-store'
+    $response.Headers['Cross-Origin-Resource-Policy']='same-origin'
+    $response.Headers['X-Content-Type-Options']='nosniff'
+    $response.Headers['Content-Security-Policy']="default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+    try {
+        if ($request.Headers['Host'] -cne '127.0.0.1:8795' -or
+            ($request.Headers['Origin'] -and $request.Headers['Origin'] -cne 'http://127.0.0.1:8795') -or
+            $request.Headers['Sec-Fetch-Site'] -in 'cross-site','same-site') {
+            $response.StatusCode=403
+            return
+        }
+        if ($request.HttpMethod -ceq 'GET') {
+            if ($route -ceq '/status') { Show-Status $context; return }
+            $files=@{'/'=@('index.html','text/html');'/studio.css'=@('studio.css','text/css');'/studio.js'=@('studio.js','text/javascript')}
+            if ($route -cnotin $files.Keys) { $response.StatusCode=404; return }
+            $file,$mime=$files[$route]
+            $response.ContentType="$mime; charset=utf-8"
+            $text=[IO.File]::ReadAllText("$PSScriptRoot\$file").Replace('{{session}}',$sessionId)
+            $bytes=[Text.Encoding]::UTF8.GetBytes($text)
+        } else {
+            $response.ContentType='application/json; charset=utf-8'
+            try {
+                $body=Read-JsonRequest $request
+                $result=Invoke-Api $route $body $response
+                if ($result -is [byte[]]) { $bytes=$result }
+                else { $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Compress -Depth 12)) }
+            } catch {
+                $response.StatusCode=400
+                $response.ContentType='application/json; charset=utf-8'
+                $message='操作失敗，請檢查輸入內容、檔案與本機設定。'
+                if ($_.Exception.GetType() -eq [Management.Automation.RuntimeException] -and $_.Exception.Message -match '[一-龥]') { $message=$_.Exception.Message }
+                $bytes=[Text.Encoding]::UTF8.GetBytes((@{error=$message}|ConvertTo-Json))
+            }
+        }
+        $response.ContentLength64=$bytes.Length
+        $response.OutputStream.Write($bytes,0,$bytes.Length)
+    } catch { Write-Host '網頁連線中斷，請重新整理。' }
+    finally { $response.Close() }
+}

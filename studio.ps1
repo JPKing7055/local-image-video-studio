@@ -2,6 +2,7 @@
 param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\services.ps1"
+. "$PSScriptRoot\api.ps1"
 $owned = @{}
 $sessionLock = $null
 $server = [Net.HttpListener]::new()
@@ -10,7 +11,7 @@ $failure = '請檢查 config.local.json 的格式及路徑。'
 function Show-Status($context) {
     $response = $context.Response
     try {
-        if ($context.Request.HttpMethod -ne 'GET' -or $context.Request.RawUrl -ne '/') {
+        if ($context.Request.HttpMethod -ne 'GET' -or $context.Request.RawUrl -ne '/status') {
             $response.StatusCode = 404
             return
         }
@@ -43,6 +44,7 @@ try {
     }
     $config = Get-Content -Raw "$PSScriptRoot\config.local.json" | ConvertFrom-Json
     $works = Initialize-Works $config.worksDir
+    $null = Initialize-Works (Join-Path $works 'private')
     $template = Get-Content -Raw "$PSScriptRoot\status.html"
     $server.Prefixes.Add($studioUrl)
     $failure = '工作室無法使用 8795，請確認連接埠未被占用。'
@@ -93,9 +95,9 @@ try {
             Write-Host '再次檢查時未重複啟動服務。'
         } finally { Stop-OwnedServices $secondLaunch $config }
         $client = [Net.Http.HttpClient]::new()
-        $test = $client.GetStringAsync($studioUrl)
+        $test = $client.GetStringAsync("${studioUrl}status")
         if (!$pending.Wait(10000)) { throw '狀態頁連線逾時，請檢查 8795。' }
-        Show-Status $pending.Result
+        Show-Studio $pending.Result
         if ($test.Result -notmatch '本機圖影工作室' -or ($test.Result -split "data-ok='True'").Count -ne 6) {
             throw '狀態頁檢查未通過，請確認服務和模型。'
         }
@@ -103,9 +105,13 @@ try {
         $client.Dispose()
     } else {
         while ($true) {
-            if (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') { break }
+            if (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') {
+                Update-Worker
+                if ($worker) { Write-Host '仍有任務，請等存檔完成後再按 Q。'; continue }
+                break
+            }
             if ($pending.Wait(200)) {
-                Show-Status $pending.Result
+                Show-Studio $pending.Result
                 $pending = $server.GetContextAsync()
             }
         }

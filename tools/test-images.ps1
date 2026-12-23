@@ -1,0 +1,139 @@
+#requires -Version 7.0
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot\..\services.ps1"
+. "$PSScriptRoot\..\api.ps1"
+
+function Assert-True($condition,$label) {
+    if (!$condition) { throw "測試失敗：$label" }
+    Write-Host "通過　$label"
+}
+function Assert-Rejected([scriptblock]$action,$label) {
+    $rejected=$false
+    try { $null=& $action } catch { $rejected=$true }
+    Assert-True $rejected $label
+}
+
+# 依舊專案的 HTTP 測試替身改寫，所有呼叫只在記憶體內處理。
+function Test-ListeningPort { return $true }
+function Read-LocalApi($url,$seconds) {
+    switch -Wildcard ($url) {
+        '*/api/ps' {return @{models=$loaded}}
+        '*/api/tags' {return @{models=@(@{name=$promptModel;digest='local'})}}
+        '*/system_stats' {return @{devices=@(@{type='cuda';torch_vram_total=0})}}
+        '*/object_info' {return $nodes}
+        '*/queue' {return @{queue_running=@();queue_pending=@()}}
+        '*/history/*' {
+            $id=$url.Split('/')[-1]
+            if ($id -ne $submitted) {throw '任務編號不符'}
+            $file=@{filename=$id+'_00001_.png';subfolder='LocalStudio';type='output'}
+            return @{$id=@{status=@{completed=$true};outputs=@{'7'=@{images=@($file)}}}}
+        }
+        default {throw '非預期呼叫'}
+    }
+}
+function Send-LocalJson($url,$body,$timeout) {
+    if ($url.EndsWith('/free')) {return}
+    if ($url.EndsWith('/api/chat')) {
+        if ($failChat) {throw '整理失敗'}
+        Assert-True ($body.keep_alive -eq 0) '提示詞模型用完即釋放'
+        return @{done=$true;message=@{content='a red apple'}}
+    }
+    if (!$url.EndsWith('/prompt')) {throw '非預期提交'}
+    $script:submits++
+    $script:submitted=$body.prompt_id
+    $script:graph=$body.prompt
+    Assert-True ($graph.'7'.inputs.filename_prefix -eq "LocalStudio/$submitted") '只寫入專屬輸出位置'
+    $script:outputFile="$demo\ComfyUI\output\LocalStudio\$($submitted)_00001_.png"
+    Write-Verified $outputFile $withText
+    throw '模擬提交成功後回應遺失'
+}
+
+$demo=Join-Path ([IO.Path]::GetTempPath()) ("studio-"+[guid]::NewGuid())
+$works=Join-Path $demo 'works'
+$config=@{comfy=@{dir=$demo}}
+$loaded=@()
+$submits=0
+$p=@{prompt='請畫 "蘋果"';source='';translate=$true;private=$false;final='';resolution=512;steps=12;seed=$null;decoder='tiled';base='qwen21';lora=$false;strength=1}
+$nodes=@{}
+foreach ($file in Get-ChildItem "$PSScriptRoot\..\workflows\comfyui\qwen*.json") {
+    $graph=Get-Content $file -Raw|ConvertFrom-Json -AsHashtable
+    foreach ($node in $graph.Values) {
+        $fields=@{}
+        foreach ($key in 'unet_name','clip_name','vae_name') {
+            if ($node.inputs[$key]) { $fields[$key]=@(@($node.inputs[$key]),@{}) }
+        }
+        $nodes[$node.class_type]=@{input=@{required=$fields}}
+    }
+}
+try {
+    $bitmap=[Drawing.Bitmap]::new(12,12)
+    $bitmap.SetPixel(4,4,[Drawing.Color]::Red)
+    $stream=[IO.MemoryStream]::new()
+    $bitmap.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
+    $raw=$stream.ToArray()
+    $bitmap.Dispose()
+    $stream.Dispose()
+    $chunks=foreach ($type in 'tEXt','iTXt','zTXt') {
+        [byte[]](0,0,0,3)+[Text.Encoding]::ASCII.GetBytes($type+'abc')+[byte[]](0,0,0,0)
+    }
+    $withText=[byte[]]($raw[0..32]+$chunks+$raw[33..($raw.Length-1)])
+    Assert-True ([Convert]::ToBase64String((Remove-PngText $withText)) -ceq [Convert]::ToBase64String($raw)) '移除三種文字區塊，其餘位元組完全相同'
+    Assert-Rejected {Remove-PngText $raw[0..40]} '拒絕截斷檔案'
+    Assert-Rejected {Read-Work $works '..\other'} '拒絕路徑穿越'
+    foreach ($bad in @(@{steps=41},@{resolution=1024},@{strength=[double]::NaN},@{workflow='other'},@{lora=$true})) {
+        $invalid=$p.Clone()
+        foreach($k in $bad.Keys){$invalid[$k]=$bad[$k]}
+        Assert-Rejected {Assert-Settings $invalid} '拒絕不合規設定'
+    }
+    $loaded=@(@{name='gemma3:4b';size_vram=10})
+    Assert-Rejected {Assert-OllamaFree} '保留其他專案 GPU 模型'
+    $loaded=@()
+    $failChat=$true
+    $state=@{debug=$false}
+    Invoke-ImageTask $works $config $p $state
+    Assert-True ($state.retry -and !$submits) '整理失敗不自行提交'
+    $failChat=$false
+    $state=@{debug=$true}
+    Invoke-ImageTask $works $config $p $state
+    Assert-True ($submits -eq 1 -and $state.result -and !(Test-Path $outputFile)) '回應遺失依原識別碼找回，只提交一次'
+    $item=Read-Work $works $state.result
+    Assert-True ($item.settings.final -eq 'a red apple' -and $null -ne $item.settings.seed) '歷史讀回最終提示詞及種子'
+    $import=Invoke-Api '/api/import' @{private=$true;ext='png';data=[Convert]::ToBase64String($raw)} $null
+    $p.source=$import.id
+    $p.translate=$false
+    $p.final=''
+    $other="$demo\ComfyUI\input\other.png"
+    Write-Verified $other $raw
+    $state=@{debug=$true}
+    Invoke-ImageTask $works $config $p $state
+    $edit=Read-Work $works $state.result
+    $thumb=Get-Thumbnail $works $edit
+    Test-PictureBytes $thumb png
+    Assert-True ($thumb.Length -gt 0) '從作品資料夾產生歷史縮圖'
+    Assert-True ($edit.private -and $edit.source -eq $import.id -and $edit.settings.final -eq $p.prompt) '私人來源強制繼承、中文直送'
+    Assert-True (@(Get-WorkList $works $false).Count -eq 1 -and @(Get-WorkList $works $true).Count -eq 3) '預設隱藏私人作品，顯示後含原圖及各版本'
+    Assert-True ((Test-Path $other) -and @(Get-ChildItem "$demo\ComfyUI\input").Count -eq 1) '只清理本次輸入'
+    $p.base='nqa-v1';$p.lora=$true;$p.strength=0.7
+    $g=New-ImageGraph $p 'demo' 'photo.png'
+    Assert-True ($g.'1'.inputs.unet_name -eq 'NQA_V1_fp16.safetensors' -and $g.'9'.inputs.strength_model -eq 0.7 -and $g.'5'.inputs.model[0] -eq '9') '底模與 LoRA 連接'
+    $p.base='qwen21';$p.lora=$false
+    $blocked=Join-Path $demo 'blocked'
+    Write-Verified $blocked $raw
+    $p.source=''
+    $p.private=$false
+    $state=@{}
+    Invoke-ImageTask $blocked $config $p $state
+    Assert-True ($state.error -and (Test-Path $outputFile) -and (Test-Path $blocked)) '存檔失敗保留 ComfyUI 原檔，不覆寫其他檔案'
+    $req=@{HttpMethod='POST';Headers=@{Origin='http://127.0.0.1:8795';'X-Studio'=$sessionId};
+        ContentType='application/json';ContentLength64=2;InputStream=[IO.MemoryStream]::new([byte[]](123,125))}
+    Assert-True ((Read-JsonRequest $req) -is [Collections.IDictionary]) '接受本機 JSON 請求'
+    $req.Headers.Origin='https://other.invalid'
+    Assert-Rejected {Read-JsonRequest $req} '拒絕其他網站'
+    $req.InputStream.Dispose()
+} finally {
+    $folder=[IO.Path]::GetFullPath($demo)
+    if ((Split-Path $folder) -eq ([IO.Path]::GetTempPath()).TrimEnd('\') -and
+        (Split-Path $folder -Leaf) -match '^studio-[0-9a-f-]{36}$' -and (Test-Path $folder)) {
+        Remove-Item -LiteralPath $folder -Recurse -Force
+    }
+}

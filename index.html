@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="session" content="{{session}}">
+<title>本機圖影工作室</title>
+<link rel="stylesheet" href="/studio.css">
+<script src="/studio.js" defer></script>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#125b4c"/><circle cx="24" cy="11" r="4" fill="#fbd58b"/><path d="M5 25 14 12 21 22 25 17 32 27H5" fill="#ecf9ef"/></svg>本機圖影工作室</h1>
+  <a href="/status" id="status">本機服務狀態 ↗</a>
+</header>
+<main>
+<section class="workspace">
+  <div class="bar"><h2 id="mode">文字生圖</h2><span id="tag" hidden>私人作品</span>
+    <button id="clear" class="quiet" hidden>移除目前圖片 ×</button>
+  </div>
+  <div id="canvas">
+    <img id="picture" alt="目前作品" hidden>
+    <div id="empty">
+      <svg viewBox="0 0 152 112" aria-hidden="true">
+        <g transform="rotate(-12 72 54)"><rect x="24" y="12" width="95" height="79" rx="10" fill="#c1ddd2" stroke="#79aa95"/></g>
+        <g transform="rotate(7 84 60)"><rect x="36" y="22" width="98" height="77" rx="10" fill="#fff" stroke="#508879" stroke-width="1.5"/>
+          <rect x="43" y="29" width="84" height="60" rx="5" fill="#e3f1ed"/><circle cx="102" cy="46" r="10" fill="#f2ba63"/>
+          <path d="M43 78 67 51Q70 48 74 52L109 89H48Q43 89 43 84" fill="#82b7a1"/>
+          <path d="M71 89 100 62Q104 58 109 62L127 78V84Q127 89 122 89" fill="#317967"/></g>
+        <path d="M19 59Q21 71 31 72Q20 73 19 85Q18 73 7 72Q18 70 19 59M132 4Q133 14 142 15Q133 16 132 26Q131 16 122 15Q131 14 132 4" fill="#db973a"/>
+      </svg>
+      <h3>想畫什麼？</h3>
+      <p>在下方輸入描述生圖，或拖入、貼上圖片開始修改。</p>
+      <button id="choose">＋ 選擇圖片</button>
+    </div>
+  </div>
+  <div id="notice" role="status"></div>
+  <div id="retry" hidden><button id="again">重試整理</button><button id="original">直接使用原文</button></div>
+  <form id="composer">
+    <textarea id="prompt" maxlength="8000" rows="2" aria-label="圖片描述" placeholder="描述想要的畫面，例如一顆放在白色桌上的紅蘋果…" required></textarea>
+    <div class="controls">
+      <input id="file" type="file" accept="image/png,image/jpeg" hidden>
+      <button type="button" id="attach" title="匯入圖片" aria-label="匯入圖片">＋</button>
+      <label class="switch"><input id="secret" type="checkbox" role="switch"><span id="privacy">私人已關閉</span></label>
+      <button type="button" id="advanced" aria-expanded="false" aria-controls="options">進階 ⌄</button>
+      <button type="submit" id="submit">文字生圖</button>
+    </div>
+    <div id="options" hidden>
+      <details class="wide" id="record" hidden><summary>查看目前作品的最終提示詞與設定</summary><p id="description"></p></details>
+      <label class="wide">最終提示詞（留白依預設處理，填寫後直接送出）<textarea id="final" rows="2" maxlength="8000"></textarea></label>
+      <label>尺寸<select id="resolution"><option>512</option><option>768</option></select></label>
+      <label>步數<input id="steps" type="number" min="4" max="40" value="20" required></label>
+      <label>種子<input id="seed" type="number" min="0" max="2147483647" placeholder="隨機"></label>
+      <label>解碼方式<select id="decoder"><option value="tiled">分塊</option><option value="full">完整</option></select></label>
+      <label>底模<select id="base"><option value="qwen21">Qwen-Image 2.1</option><option value="nqa-v1">NQA V1</option></select></label>
+      <label>改圖 LoRA<select id="lora"><option value="">不使用</option><option value="edit">Qwen 2.1 Edit V1</option></select></label>
+      <label>強度<input id="strength" type="number" min="0" max="2" step="0.05" value="1" required></label>
+      <label id="translateLabel"><input type="checkbox" id="translate">改圖先整理英文</label>
+      <button class="wide" type="button" id="reuse" hidden>載入這一版的設定與起始圖，修改後重送</button>
+    </div>
+  </form>
+</section>
+<aside>
+  <div class="bar"><h2>作品歷史</h2><span id="count">0</span></div>
+  <label class="filter"><input type="checkbox" id="show">顯示私人作品</label>
+  <div id="history"></div>
+  <p id="none">尚無作品<br>匯入和生成的圖片會保留在這裡。</p>
+</aside>
+</main>
+</body></html>
