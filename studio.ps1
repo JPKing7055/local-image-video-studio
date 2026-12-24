@@ -43,6 +43,7 @@ try {
         throw '請複製 config.example.json 為 config.local.json，填入本機服務和作品資料夾路徑。'
     }
     $config = Get-Content -Raw "$PSScriptRoot\config.local.json" | ConvertFrom-Json
+    $promptModel = Resolve-PromptModelName $config
     $works = Initialize-Works $config.worksDir
     $template = Get-Content -Raw "$PSScriptRoot\status.html"
     $server.Prefixes.Add($studioUrl)

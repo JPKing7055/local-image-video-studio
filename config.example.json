@@ -1,5 +1,6 @@
 {
-  "worksDir": "E:/My-Own-Works/image-video-works",
+  "worksDir": "D:/StudioWorks",
+  "promptModel": "qwen3-vl:4b-instruct",
   "ollama": {
     "exe": "C:/Ollama/ollama.exe",
     "args": ["serve"]

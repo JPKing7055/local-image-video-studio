@@ -12,6 +12,13 @@ function Reject($test,$label) {
     throw "未拒絕 $label"
 }
 
+$legacy=$promptModel
+Check ($legacy -and (Resolve-PromptModelName @{}) -ceq $legacy -and
+    (Resolve-PromptModelName @{promptModel='  '}) -ceq $legacy) '舊設定未填模型時沿用既有預設值'
+Reject {Resolve-PromptModelName @{promptModel=@('invalid')}} '拒絕非字串的模型設定'
+$example=Get-Content -Raw "$PSScriptRoot\..\config.example.json" | ConvertFrom-Json
+$promptModel=Resolve-PromptModelName $example
+Check ($promptModel -ceq 'qwen3-vl:4b-instruct' -and $promptModel -cne $legacy) '讀取範例的官方模型名稱'
 $turn=@{user='x';reply='y'}
 $body=@{mode='chat';turns=@($turn)*10;text='z'}
 $req=New-DiscussionRequest $body
@@ -109,7 +116,10 @@ Check ($state.error -match 'Ollama 未啟動') '服務離線時說明'
 $online=$true
 $answer='A？B？'
 $state=@{}
+$promptModel=$legacy
 Invoke-Discussion $req chat $state $cache $cancel
+Check ($cache.chat.name -ceq $example.promptModel) '獨立背景工作使用主程式選定的討論模型'
+$promptModel=Resolve-PromptModelName $example
 Check ($state.answer -ceq 'A？' -and $cache.chat -and !$cache.job) '只保留第一問並記錄本工具載入模型'
 foreach ($size in 1501,3000,3001) {
     $answer='A'*$size

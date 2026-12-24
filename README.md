@@ -1,10 +1,71 @@
 # 本機圖影工作室
 
-第一版已完成並通過驗收。工作室在 Windows 本機執行，使用瀏覽器操作，圖片與影片由本機模型產生。
+在 Windows 上用瀏覽器討論提示詞、生成圖片、改圖和製作短片。工作室透過本機 Ollama 與 ComfyUI 執行模型，作品存放在專案外的資料夾。
+
+## 安裝
+
+### 1. 準備執行環境
+
+- 系統需求為 Windows、PowerShell 7、6 GB 顯存與 32 GB 系統記憶體。以下步驟以 NVIDIA 顯示卡和 ComfyUI Windows 可攜版為例。較大尺寸或較長影片可能需要更多記憶體。
+- 下載本專案並解壓縮，例如放在 `D:\Projects\local-image-video-studio`。以下 PowerShell 指令都在專案根目錄執行。
+- 依 [Microsoft 安裝說明](https://learn.microsoft.com/zh-tw/powershell/scripting/install/install-powershell-on-windows)安裝 PowerShell 7。重新開啟終端機並執行 `pwsh -Version`，確認可找到第 7 版。Windows PowerShell 5.1 無法執行工作室。
+- 安裝 [Ollama for Windows](https://ollama.com/download/windows)，再依 [ComfyUI 官方可攜版教學](https://docs.comfy.org/installation/comfyui_portable_windows)下載並解壓縮對應的 Windows 版本。已有可用環境可直接沿用。
+
+### 2. 準備 Ollama 提示詞模型
+
+範例使用 [Ollama 官方模型庫的 `qwen3-vl:4b-instruct`](https://ollama.com/library/qwen3-vl:4b-instruct)。先啟動 Ollama，執行 `ollama list` 查看本機模型。若要使用範例模型且尚未安裝，可自行執行下列[下載指令](https://docs.ollama.com/cli)。
+
+```powershell
+ollama pull qwen3-vl:4b-instruct
+```
+
+Ollama 自行管理模型檔，不需複製至 ComfyUI。使用其他已安裝的本機模型時，請把 `ollama list` 顯示的完整名稱填入 `promptModel`。工作室不會自動下載模型。
+
+### 3. 放置 ComfyUI 模型
+
+下表的目錄均相對於 `<可攜版根目錄>\ComfyUI\models\`。開啟下載頁後下載同名檔案，放到指定子目錄，保留原檔名。連結來自 Comfy-Org 的 ComfyUI 封裝版本。只做圖片時準備前三個檔案即可。文字生影片會先生成第一格，因此需要圖片和影片兩組模型。
+
+| 用途 | 檔名 | 子目錄 | 下載頁 |
+|---|---|---|---|
+| 圖片主模型 | `qwen_image_2.1_int8_convrot.safetensors` | `diffusion_models/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/blob/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors) |
+| 圖片文字編碼器 | `qwen3vl_8b_w4a8.safetensors` | `text_encoders/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/blob/main/text_encoders/qwen3vl_8b_w4a8.safetensors) |
+| 圖片 VAE | `qwen_image_2.1_vae_bf16.safetensors` | `vae/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/blob/main/vae/qwen_image_2.1_vae_bf16.safetensors) |
+| 影片高噪聲主模型 | `wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors` | `diffusion_models/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors) |
+| 影片低噪聲主模型 | `wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors` | `diffusion_models/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors) |
+| 影片高噪聲加速 LoRA | `wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors` | `loras/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors) |
+| 影片低噪聲加速 LoRA | `wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors` | `loras/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors) |
+| 影片文字編碼器 | `umt5_xxl_fp8_e4m3fn_scaled.safetensors` | `text_encoders/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors) |
+| 影片 VAE | `wan_2.1_vae.safetensors` | `vae/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/vae/wan_2.1_vae.safetensors) |
+| 選用的 NQA V1 底模 | `NQA_V1_fp16.safetensors` | `diffusion_models/` | 未查到可核實的同名檔案來源 |
+| 選用的改圖 LoRA | `qwen21_edit_v1.safetensors` | `loras/` | 未查到可核實的同名檔案來源 |
+
+沒有最後兩個選用檔案時，保留預設 Qwen-Image 2.1 底模，改圖 LoRA 選「不使用」。影片需要可攜版內建 Python 的 PyAV 支援無損封裝。若 ComfyUI 已在執行，放好模型後請先讓它重新載入模型清單。
+
+### 4. 建立本機設定
+
+首次使用時在專案根目錄執行下列指令。已有設定時會保留原檔。
+
+```powershell
+if (!(Test-Path -LiteralPath .\config.local.json)) {
+    Copy-Item -LiteralPath .\config.example.json -Destination .\config.local.json
+}
+(Get-Command ollama.exe).Source
+```
+
+編輯 `config.local.json`，路徑可用正斜線，避免 JSON 反斜線跳脫問題。
+
+| 欄位 | 填寫方式 |
+|---|---|
+| `worksDir` | 專案外的本機絕對路徑，例如 `D:/StudioWorks`，啟動時自動建立 |
+| `promptModel` | 頂層欄位，範例為 `qwen3-vl:4b-instruct`。舊設定未填或留白時仍沿用舊版預設模型 |
+| `ollama.exe` | 上方指令顯示的執行檔完整路徑 |
+| `comfy.dir` | 同時包含 `ComfyUI` 與 `python_embeded` 的資料夾，例如 `D:/ComfyUI_windows_portable` |
+| `comfy.exe` | 相對於 `comfy.dir` 的 `python_embeded/python.exe` |
+| `ollama.args`、`comfy.args` | 一般可沿用範例。若服務已在執行，請確認連接埠符合下方說明 |
 
 ## 啟動與關閉
 
-1. 確認已安裝 PowerShell 7（`pwsh`）、Ollama 與 ComfyUI。首次設定時，將 `config.example.json` 複製為 `config.local.json`，填入本機程式路徑與專案外的作品目錄 `worksDir`。已有設定時請保留原檔。
+1. 確認已儲存本機設定。修改設定後請重新啟動工作室。
 2. 點兩下 [start.bat](start.bat)，保留開啟的工作室視窗。工具會沿用已在執行的服務，啟動缺少的服務，然後開啟 [工作室](http://127.0.0.1:8795/)。可在[本機服務狀態](http://127.0.0.1:8795/status)檢查連線與工作流所需的模型。
 3. 等任務完成並存檔後，在工作室終端機視窗按 **Q** 關閉。只關瀏覽器分頁不會停止工作室。按視窗右上角的 **X** 也會清理工作室啟動且閒置的服務。忙碌中的服務會保留，可在下次啟動後等任務結束再按 **Q**。原本已開啟的服務會繼續執行。
 
@@ -28,13 +89,7 @@
 - 影片下方顯示實際送出的提示詞。按「帶入最終提示詞」即可編輯，重新產生時預設沿用種子，也可換新種子。
 - 「私人」每次啟動預設關閉。從私人作品接續生成會繼承私人狀態。歷史預設隱藏私人作品，勾選「顯示私人作品」才會列出。此開關只控制存放區和顯示，檔案沒有加密。
 
-## 本機模型
-
-| 用途 | 模型 |
-|---|---|
-| 整理與翻譯提示詞 | Ollama 的 `huihui_ai/qwen3-vl-abliterated:4b-instruct` |
-| 生圖、改圖、影片第一格 | Qwen-Image 2.1、Qwen3-VL 8B 文字編碼器與 Qwen-Image 2.1 VAE。圖片進階可選 NQA V1 底模，改圖可加用 Qwen 2.1 Edit LoRA |
-| 圖片轉影片 | Wan 2.2 I2V 14B FP8 高、低噪聲模型，搭配兩個 LightX2V 4 步 LoRA、UMT5 XXL FP8 和 Wan 2.1 VAE |
+## 影片設定
 
 影片使用 ComfyUI 隨附 Python 的 PyAV 重新封裝、驗證及擷取縮圖。預設為約 480 × 480 的像素面積、33 影格、16 FPS，約 2 秒。依起始圖比例調整寬高，超出 1:2 到 2:1 才置中裁切。Turbo 固定 4 步。
 
@@ -57,3 +112,7 @@
 - 本機使用 ComfyUI 0.45.0 與 comfy-aimdo 0.6.0 時曾發生 Windows 藍屏（`0x50`，`dxgmms2.sys`），疑似與動態顯存管理有關，原因尚未確認。為降低再次發生的風險，範例設定在 `comfy.args` 加入 `--disable-dynamic-vram`。停用動態顯存後，圖片流程已在本機實測正常，影片流程尚未驗證。
 - 一次執行一個生成任務。較高解析度或較長影片需要更多時間和記憶體。顯存不足時可手動選較小尺寸或分塊解碼，分塊可能出現接縫。工具不會自動降設定或重送。
 - 汽車跟拍的英文翻譯可能較籠統，可在影片下方核對並修改。影片也可能出現動作偏差、殘影或主體變形。
+
+## 授權
+
+工作室程式採用 [MIT 授權](LICENSE)。模型權重與第三方軟體各自適用其授權條款。

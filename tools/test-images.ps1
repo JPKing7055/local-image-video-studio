@@ -121,8 +121,10 @@ try {
     Invoke-ImageTask $works $config $p $state
     Assert-True ($state.retry -and !$submits) '整理失敗不自行提交'
     $failChat=$false
+    $config.promptModel='test/custom:4b'
     $state=@{debug=$true}
     Invoke-ImageTask $works $config $p $state
+    Assert-True ($lastChat.model -ceq $config.promptModel) '生圖整理使用本機指定的提示詞模型'
     Assert-True ($submits -eq 1 -and $state.result -and !(Test-Path $outputFile)) '回應遺失依原識別碼找回，只提交一次'
     $item=Read-Work $works $state.result
     Assert-True ((Test-Path "$works\general\history\$($item.id).json") -and
@@ -255,6 +257,7 @@ try {
     $state=@{}
     # 測試環境沒有影片執行檔，第一格成功後模擬第二段失敗。
     Invoke-ImageTask $works $config $relay $state
+    Assert-True ($lastChat.model -ceq $config.promptModel) '影片接力使用本機指定的提示詞模型'
     Assert-True ($lastChat.options.temperature -eq 0 -and $lastChat.messages[0].content -match 'initial pose, orientation' -and
         $lastChat.messages[0].content.StartsWith($translation.Split(' Return only')[0])) '接力沿用忠實翻譯規則並指定起始姿勢和朝向'
     if (!$state.first) { throw $state.error }

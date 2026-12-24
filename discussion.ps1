@@ -123,6 +123,8 @@ function Save-DiscussionModel($cache,$model,$cancel) {
 }
 
 function Invoke-Discussion($request,$mode,$state,$cache,$cancel) {
+    # 背景工作沿用主程式根據本機設定建立的請求，確保載入、核對及卸載使用同一名稱。
+    $promptModel=$request.model
     try {
         if (!(Test-ServiceReady Ollama)) { throw 'Ollama 未啟動或沒有回應，請啟動本機 Ollama 後再試。' }
         $model=Get-PromptModel

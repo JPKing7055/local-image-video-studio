@@ -1,5 +1,11 @@
 . "$PSScriptRoot\storage.ps1"
-$promptModel = 'huihui_ai/qwen3-vl-abliterated:4b-instruct'
+function Resolve-PromptModelName($config) {
+    $name=$config.promptModel
+    if ($null -ne $name -and $name -isnot [string]) { throw 'config.local.json 的 promptModel 必須是 Ollama 模型名稱字串。' }
+    if ([string]::IsNullOrWhiteSpace($name)) { return 'huihui_ai/qwen3-vl-abliterated:4b-instruct' }
+    return $name.Trim()
+}
+$promptModel = Resolve-PromptModelName $null
 . "$PSScriptRoot\discussion.ps1"
 
 function Assert-Settings($p) {
@@ -231,6 +237,7 @@ function Wait-Image($jobId,$state) {
 function Invoke-ImageTask($root,$config,$p,$state,$cache=@{}) {
     $ErrorActionPreference='Stop'
     try {
+        $promptModel=Resolve-PromptModelName $config
         Assert-Settings $p
         $relay=$p.video -and !$p.source
         if ($relay) { $state.phase='1/2 生成第一格' }
