@@ -57,7 +57,7 @@ if (!(Test-Path -LiteralPath .\config.local.json)) {
 | 欄位 | 填寫方式 |
 |---|---|
 | `worksDir` | 專案外的本機絕對路徑，例如 `D:/StudioWorks`，啟動時自動建立 |
-| `promptModel` | 頂層欄位，範例為 `qwen3-vl:4b-instruct`。舊設定未填或留白時仍沿用舊版預設模型 |
+| `promptModel` | 必填的頂層欄位，請填入已安裝的本機模型完整名稱，例如 `qwen3-vl:4b-instruct`。未設定或留白時，工作室會停止啟動並提示「請在 config.local.json 填入 promptModel」 |
 | `ollama.exe` | 上方指令顯示的執行檔完整路徑 |
 | `comfy.dir` | 同時包含 `ComfyUI` 與 `python_embeded` 的資料夾，例如 `D:/ComfyUI_windows_portable` |
 | `comfy.exe` | 相對於 `comfy.dir` 的 `python_embeded/python.exe` |

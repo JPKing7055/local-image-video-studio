@@ -57,7 +57,7 @@ function Send-LocalJson($url,$body,$timeout) {
 
 $demo=Join-Path ([IO.Path]::GetTempPath()) ("studio-"+[guid]::NewGuid())
 $works=Join-Path $demo 'works'
-$config=@{comfy=@{dir=$demo}}
+$config=@{comfy=@{dir=$demo};promptModel='test/custom:4b'}
 $pendingIds=@()
 $loaded=@()
 $submits=0
@@ -121,7 +121,6 @@ try {
     Invoke-ImageTask $works $config $p $state
     Assert-True ($state.retry -and !$submits) '整理失敗不自行提交'
     $failChat=$false
-    $config.promptModel='test/custom:4b'
     $state=@{debug=$true}
     Invoke-ImageTask $works $config $p $state
     Assert-True ($lastChat.model -ceq $config.promptModel) '生圖整理使用本機指定的提示詞模型'
