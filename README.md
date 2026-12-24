@@ -9,7 +9,8 @@
 - 系統需求為 Windows、PowerShell 7、6 GB 顯存與 32 GB 系統記憶體。以下步驟以 NVIDIA 顯示卡和 ComfyUI Windows 可攜版為例。較大尺寸或較長影片可能需要更多記憶體。
 - 下載本專案並解壓縮，例如放在 `D:\Projects\local-image-video-studio`。以下 PowerShell 指令都在專案根目錄執行。
 - 依 [Microsoft 安裝說明](https://learn.microsoft.com/zh-tw/powershell/scripting/install/install-powershell-on-windows)安裝 PowerShell 7。重新開啟終端機並執行 `pwsh -Version`，確認可找到第 7 版。Windows PowerShell 5.1 無法執行工作室。
-- 安裝 [Ollama for Windows](https://ollama.com/download/windows)，再依 [ComfyUI 官方可攜版教學](https://docs.comfy.org/installation/comfyui_portable_windows)下載並解壓縮對應的 Windows 版本。已有可用環境可直接沿用。
+- 安裝 [Ollama for Windows](https://ollama.com/download/windows)。本專案實測版本為 **ComfyUI 0.45.0**。請到 [ComfyUI v0.45.0 官方發行頁](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.45.0)的 **Assets** 下載適合硬體的可攜版。一般 Windows x64 搭配 NVIDIA 顯示卡可選 `ComfyUI_windows_portable_nvidia.7z`，再依[官方可攜版教學](https://docs.comfy.org/installation/comfyui_portable_windows)解壓縮。
+- 較新版本可能移除 `--disable-dynamic-vram`。如果啟動錯誤指出無法辨識這個參數，請改用上述實測版，並將 `config.local.json` 的 `comfy.dir` 指向該版本的解壓縮目錄。
 
 ### 2. 準備 Ollama 提示詞模型
 
@@ -22,6 +23,12 @@ ollama pull qwen3-vl:4b-instruct
 Ollama 自行管理模型檔，不需複製至 ComfyUI。使用其他已安裝的本機模型時，請把 `ollama list` 顯示的完整名稱填入 `promptModel`。工作室不會自動下載模型。
 
 ### 3. 放置 ComfyUI 模型
+
+**模型授權與商業使用**　本專案的 [MIT 授權](LICENSE)只適用於本專案程式碼，不涵蓋模型權重或第三方軟體。
+
+- **Qwen-Image 2.1** 採用 [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE)，限非商業研究或評估使用。**商業用途須另向 Qwen 取得商業授權**，可依條款第 2(b) 項聯絡 `model-business@notice.qwencloud.com`。下表前三個檔案所在的 [Comfy-Org 封裝庫](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)也標示此授權。文字生影片會先使用該模型生成第一格。
+- 提示詞範例模型 [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 標示為 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。若自行更換 `promptModel`，請查閱所選模型的授權。
+- 下表六個影片檔案所在的 [Comfy-Org Wan 2.2 封裝庫](https://huggingface.co/Comfy-Org/Wan-2.2)標示為 Apache License 2.0。[Wan 2.2 I2V](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B)、[LightX2V LoRA](https://huggingface.co/lightx2v/Wan2.2-Distill-Loras)、[UMT5 XXL](https://huggingface.co/google/umt5-xxl) 與 [Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-480P) 的官方模型頁也標示此授權。
 
 下表的目錄均相對於 `<可攜版根目錄>\ComfyUI\models\`。開啟下載頁後下載同名檔案，放到指定子目錄，保留原檔名。連結來自 Comfy-Org 的 ComfyUI 封裝版本。只做圖片時準備前三個檔案即可。文字生影片會先生成第一格，因此需要圖片和影片兩組模型。
 
@@ -36,8 +43,8 @@ Ollama 自行管理模型檔，不需複製至 ComfyUI。使用其他已安裝�
 | 影片低噪聲加速 LoRA | `wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors` | `loras/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors) |
 | 影片文字編碼器 | `umt5_xxl_fp8_e4m3fn_scaled.safetensors` | `text_encoders/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors) |
 | 影片 VAE | `wan_2.1_vae.safetensors` | `vae/` | [Comfy-Org](https://huggingface.co/Comfy-Org/Wan-2.2/blob/main/split_files/vae/wan_2.1_vae.safetensors) |
-| 選用的 NQA V1 底模 | `NQA_V1_fp16.safetensors` | `diffusion_models/` | 未查到可核實的同名檔案來源 |
-| 選用的改圖 LoRA | `qwen21_edit_v1.safetensors` | `loras/` | 未查到可核實的同名檔案來源 |
+| 選用的 NQA V1 底模 | `NQA_V1_fp16.safetensors` | `diffusion_models/` | 同名檔案來源與授權均未確認 |
+| 選用的改圖 LoRA | `qwen21_edit_v1.safetensors` | `loras/` | 同名檔案來源與授權均未確認 |
 
 沒有最後兩個選用檔案時，保留預設 Qwen-Image 2.1 底模，改圖 LoRA 選「不使用」。影片需要可攜版內建 Python 的 PyAV 支援無損封裝。若 ComfyUI 已在執行，放好模型後請先讓它重新載入模型清單。
 
