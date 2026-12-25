@@ -18,18 +18,22 @@ function New-DiscussionRequest($body) {
         }
     }
     $rules='固定設定是使用者已決定的內容，每次都有效。保留固定設定與對話已決定的所有細節、動作、限制和鏡頭要求，以最新決定為準，不採用未確認的提議，不自行添加或改動內容。人物的成年說明只能補充，不能取代人物描述。物品、動物、風景不可擬人化或加入人物。'
-    $naming='人物一律以 woman 或 man 稱呼。「角色」「人物」依上下文性別譯為 woman 或 man。保留成年描述。'
+    $naming='人物一律以 woman 或 man 稱呼。「角色」「人物」依上下文性別譯為 woman 或 man。保留成年描述。 Keep the terms character sheet, character design and character reference intact. '
+    $generate=$body.mode -in 'image','video'
+    $details=' Preserve every specified gender, exact age, hairstyle, hair color, facial feature, expression, gaze direction, pose, framing and view. For a person of unspecified age use adult. Translate 角色設定圖 as character sheet when requested.'
     if ($body.mode -eq 'chat') {
         $rules+='你是圖影提示詞討論助手。全程只用繁體中文，限一至兩句短句，不列清單。先回答使用者的問題。需要釐清時，從主體、服裝、動作、鏡頭、光線與背景中只挑一項，最多問一個問題就停下等回答。不要重問已確定的事項。'
+    } elseif ($body.mode -eq 'edit') {
+        $rules='Output only concise English imperatives for explicitly requested changes to an existing image, under 550 characters. Fixed settings and pasted descriptions are reference only. Never translate or copy them. Do not describe unchanged people, clothing, setting or style. Mention gender only for a requested gender change. The application adds the preservation sentence. No commentary.'
     } else {
         $rules+=' Output only one final English prompt without commentary, labels or questions. For nonhuman subjects omit all references to characters, people and age. '
         $rules+=$naming+' Preserve gender, exact age, occupation, hairstyle, hair color, each garment with its color and the art style. '
         $rules+=switch ($body.mode) {
             image {'Describe one still image with the agreed subject, composition, lighting and setting.'}
-            edit {'Write precise editing instructions for the existing image. Preserve all unchanged elements.'}
             video {'Describe the starting scene and subject, followed by the requested action and camera motion for a video.'}
             motion {'Animate the supplied starting image. Preserve orientation, timing, stillness and camera constraints exactly. Do not invent movement.'}
         }
+        if ($generate) { $rules+=$details }
     }
     $messages=@(@{role='system';content=$rules})
     $length=$body.text.Length+$fixed.Length
@@ -51,22 +55,41 @@ function New-DiscussionRequest($body) {
     }
     $userText=($body.turns | ForEach-Object { $_.user }) -join ' '
     $subject=Get-DiscussionSubject "$fixed $userText"
-    if ($split) {
-        $rules=$naming+' Translate the confirmed visual details into English only. The fixed subject is already supplied separately. Omit identity, age, hair and facial features. Include each specified garment and color, action, setting, camera and lighting constraint exactly once. No inventions or storytelling.'
-        $rules+=if ($body.mode -eq 'video') { ' Video prompt.' } else { ' Still image prompt.' }
-        $lines=foreach ($turn in $body.turns) { "User: $($turn.user) | Assistant: $($turn.reply)" }
+    if ($body.mode -eq 'edit') {
+        $references=@($fixed)
+        $changes=foreach ($turn in $body.turns) {
+            if ($turn.user.Length -gt 600) { $references+=$turn.user }
+            else { $turn.user }
+        }
         $messages=@(@{role='system';content=$rules})
-        $last=($lines -join [Environment]::NewLine)+[Environment]::NewLine+'Merge repeated details. Ignore unconfirmed suggestions. Translate the agreed outfit, action, scene, camera and lighting into ONE short comma-separated English prompt. No headings. English only.'
+        $last="Reference only (ignore except for explicit edits): "+($references -join [Environment]::NewLine)+[Environment]::NewLine+
+            "Requested edits: "+($changes -join [Environment]::NewLine)+[Environment]::NewLine+'Write only the requested changes. Omit all unchanged details.'
+        $subject=''
+        foreach ($change in $changes) {
+            if ($change -match '(?:[改換變][成為]|性別設為|\b(?:change|turn|convert|make)\b.*?\b(?:to|into)\s+)\s*(?:一位|一個|an? )?(?:成年|adult )?(女性|男性|女人|男人|女生|男生|woman\b|man\b|female\b|male\b)') {
+                $subject=Get-DiscussionSubject $Matches[1]
+            }
+        }
+    } elseif ($split) {
+        $rules='You are a literal translator. Translate ONLY the confirmed user text into English, preserving its level of detail. Never complete a description or add details. '+$naming
+        $rules+=if ($body.mode -eq 'video') { 'Translate for video.' } else { 'Translate for a still image.' }
+        if ($userText -match '角色設定圖') { $rules+=' Translate 角色設定圖 as character sheet.' }
+        if ($userText -match '髮|眼|鼻|嘴|眉|臉|歲|hair|eyes|face') { $rules+=' Retain specified age, hairstyle, hair color and every facial feature.' }
+        if ($userText -match '笑|看|望|視|姿|站|坐|躺|表情|smil|look|pose') { $rules+=' Retain specified expression, gaze direction, pose.' }
+        # 最後一則助手回覆尚未經使用者確認，不能當作要翻譯的內容。
+        if ($body.turns.Count) { $messages=$messages[0..($messages.Count-2)] }
+        $rules+=' Combine all user decisions. Ignore unconfirmed suggestions. English translation only. No expansion.'
+        $messages[0].content=$rules
     } elseif ($fixed.Trim()) {
         $last="【固定設定】" + $fixed + [Environment]::NewLine + "【本次要求】" + $last
     }
-    $messages+=@{role='user';content=$last}
+    if (!$split) { $messages+=@{role='user';content=$last} }
     $request=@{model=$promptModel;stream=$false;keep_alive='2m';messages=$messages
         options=@{temperature=0;num_predict=$predict;num_ctx=8192}}
     if ($body.mode -ne 'chat') {
         $fixedSubject=Get-DiscussionSubject $fixed
-        if (!$fixedSubject -and $fixed -match '角色|人物') { $fixedSubject=$subject }
-        $request.plan=@{split=$split;fixed=$fixed;translate=($split -and $chinese);translated=$translated
+        if (!$fixedSubject -and $fixed -match '(角色|人物).*(髮|眼|穿|歲|名叫)') { $fixedSubject=$subject }
+        $request.plan=@{split=$split;fixed=$fixed;translate=($split -and $chinese);translated=$translated;edit=($body.mode -eq 'edit');generate=$generate
             subject=$subject;fixedSubject=$fixedSubject;naming=$naming;hasTurns=($body.turns.Count -gt 0)}
     }
     return $request
@@ -82,10 +105,17 @@ function Get-DiscussionSubject($inputText) {
 
 function Repair-DiscussionSubject([string]$text,$subject,[switch]$Verbatim) {
     if (!$subject) { return ($text -replace '\boriginal\s+(?=characters?\b)','') }
-    $text=$text -replace '\b([aA])n\s+(?=original\s+character\b)','$1 '
-    $text=$text -replace '\boriginal\s+character\b',$subject
-    if (!$Verbatim) { $text=$text -replace '\bcharacter\b',$subject }
+    $noun='\bcharacter\b(?![\s-]+(?:sheets?|designs?|references?)\b)'
+    $text=$text -replace "\b([aA])n\s+(?=original\s+$noun)",'$1 '
+    $text=$text -replace "\boriginal\s+$noun",$subject
+    if (!$Verbatim) { $text=$text -replace $noun,$subject }
     return $text
+}
+
+function Add-DiscussionAge([string]$text) {
+    if ($text -match '\badults?\b|\b\d{1,3}[\s-]*(?:years?|yrs?|yo)\b|\baged?\s+\d+|\bin (?:her|his|their) \w*[- ]?\d{2}s\b') { return $text }
+    $person='\b(?:woman|man|person|people|women|men|human|character(?![\s-]+(?:sheets?|designs?|references?)\b))\b'
+    return ([regex]::new($person,'IgnoreCase').Replace($text,'adult $0',1) -replace '\b([aA]) adult\b','$1n adult')
 }
 
 # /api/ps 沒有專案識別碼。只認領從空白狀態載入的模型，期限一旦變動就放棄所有權。
@@ -174,7 +204,8 @@ function Invoke-PromptPart($request,$model,$cache,$cancel,$state,$retry,$subject
         if ($subject -and $prefix -notmatch "\b$subject\b") { $instruction+=" Use the exact word $subject for the subject." }
         if ($attempt) {
             $wire.options.temperature=0.5
-            $instruction+=' Keep the response within 1500 characters. State each detail only once, without repetition.'
+            $instruction+=if ($plan.edit) { ' Shorten further to under 400 characters. Only list changes, no repetition.' }
+                else { ' Keep the response within 1500 characters. State each detail only once, without repetition.' }
         }
         $wire.messages[0]=@{role='system';content=$messages[0].content+$instruction}
         $state.step=if ($attempt) { "${part}重試中" } else { "${part}中" }
@@ -188,8 +219,16 @@ function Invoke-PromptPart($request,$model,$cache,$cancel,$state,$retry,$subject
         $cancel.Token.ThrowIfCancellationRequested()
         $text=Repair-DiscussionSubject ([string]$reply.message.content).Trim() $subject
         $combined=if ($prefix) { "$prefix $text" } else { $text }
+        if ($plan.edit) {
+            $text=($text -replace '(?i)\s*keep (?:everything else|all other (?:details|elements)) unchanged[.!]?$','').Trim()
+            $combined=$text.TrimEnd('.')+'. Keep everything else unchanged.'
+        } elseif ($plan.generate -and !$Translation) {
+            $combined=Add-DiscussionAge $combined
+        }
         $issue=if (!$reply.done -or !$text -or $reply.done_reason -eq 'length') {
             "$part 回覆不完整，請縮短固定設定或刪去對話中重複的描述。"
+        } elseif ($plan.edit -and $combined.Length -gt 600) {
+            '改圖提示詞超過 600 字元，請減少本次修改項目或分次改圖。'
         } elseif ($combined.Length -gt 3000) {
             "$part 超過 3000 字元，請縮短固定設定，並精簡本次場景與動作。"
         } elseif ($subject -and $combined -notmatch "\b$subject\b") {
@@ -217,7 +256,11 @@ function Invoke-PromptCompilation($request,$model,$cache,$cancel,$state) {
             $state.translated=$prefix
         }
         $prefix=Repair-DiscussionSubject $prefix $plan.subject -Verbatim:(!$plan.translate)
-        if (!$plan.hasTurns) { return $prefix }
+        if (!$plan.hasTurns) {
+            $result=Add-DiscussionAge $prefix
+            if ($result.Length -gt 3000) { throw '提示詞超過 3000 字元，請縮短固定設定。' }
+            return $result
+        }
     }
     return Invoke-PromptPart $request $model $cache $cancel $state $retry $plan.subject $prefix
 }

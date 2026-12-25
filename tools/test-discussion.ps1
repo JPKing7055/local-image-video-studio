@@ -68,8 +68,9 @@ foreach($mode in 'image','edit','video','motion'){
     $request=New-DiscussionRequest $fixedBody
     $rules=$request.messages[0].content
     $split=$mode -in 'image','video'
+    $names=($rules -match '\bwoman\b' -and $rules -match '\bman\b')
     Check ($request.plan.split -eq $split -and $request.messages[-1].content.Contains($fixedBody.fixed) -ne $split -and
-        $rules -match '\bwoman\b' -and $rules -match '\bman\b' -and $rules -notmatch 'original character') "$mode 依模式組合固定設定與正面稱呼指示"
+        $names -eq ($mode -ne 'edit') -and $rules -notmatch 'original character') "$mode 依模式組合固定設定與稱呼指示"
 }
 
 $fixedBody.fixed='女性'
@@ -193,6 +194,58 @@ $state=@{}
 Invoke-Discussion (New-DiscussionRequest $fixedBody) image $state $cache $cancel
 Check ($sent.Count -eq 3 -and $state.error -match '回覆不完整' -and $state.error -match '縮短' -and
     $state.translated -eq 'A man.' -and !$state.answer) '固定翻譯與後段合計最多重試一次，失敗保留成功的翻譯'
+$edit=@{mode='edit';fixed='女性，水彩畫';text='';turns=@(@{user=('A woman. '*200);reply='確認'},@{user='改袖口';reply='好'})}
+$editRequest=New-DiscussionRequest $edit
+Check (!$editRequest.plan.subject -and !$editRequest.plan.translate -and $editRequest.messages[-1].content -match 'Reference only.*女性' -and
+    $editRequest.messages[-1].content -match 'Requested edits: 改袖口') '改圖區分長參考與修改要求，不強制補性別'
+$ending='. Keep everything else unchanged.'
+$answer='x'*(600-$ending.Length)
+$sent=@()
+$state=@{}
+Invoke-Discussion $editRequest edit $state $cache $cancel
+Check ($sent.Count -eq 1 -and $state.answer.Length -eq 600) '含保留指示剛好 600 字元不重試'
+$answer+='x'
+$sent=@()
+$state=@{}
+Invoke-Discussion $editRequest edit $state $cache $cancel
+Check ($sent.Count -eq 2 -and $sent[1].messages[0].content -match 'Shorten' -and $state.error -match '600' -and !$state.answer) '改圖超限要求精簡且只重試一次'
+$responses.Enqueue(@{done=$true;message=@{content=$answer}})
+$answer='Shorten the cuffs.'+$ending.Substring(1)
+$state=@{}
+Invoke-Discussion $editRequest edit $state $cache $cancel
+Check ($state.answer -ceq $answer) '改圖重試成功，保留指示只出現一次'
+$edit.turns[-1].user='把人物改成男性'
+Check ((New-DiscussionRequest $edit).plan.subject -eq 'man') '修改性別時只檢查目標性別'
+foreach ($term in 'character sheet','character design','character reference') {
+    Check ((Repair-DiscussionSubject "$term with a character" 'woman') -ceq "$term with a woman") "保留固定用語 $term"
+}
+$sheet=New-DiscussionRequest @{mode='image';fixed='A woman.';text='';turns=@(
+    @{user='角色設定圖';reply='正面嗎？'},@{user='正面與背面全身';reply='好。'}
+)}
+Check (($sheet.messages.role -join ',') -eq 'system,user,assistant,user' -and
+    $sheet.messages[-1].content -ceq '正面與背面全身') '保留討論脈絡，以最後的使用者要求結尾，不翻譯助手回覆'
+$state=@{}
+$answer='Character sheet, full-body front and back views.'
+Invoke-Discussion $sheet image $state $cache $cancel
+Check ($state.answer -ceq "An adult woman. $answer") '設定圖保留固定用語，僅替人物補上成年描述'
+Check ((Add-DiscussionAge 'Character design of a robot.') -ceq 'Character design of a robot.') '非人物設定不補成年'
+foreach ($mode in 'image','video') {
+    $scene=@{mode=$mode;fixed='人物插畫風格';translated='Illustration style.';text='';turns=@(@{user='女性，32 歲，黑捲髮藍眼';reply='好'})}
+    $request=New-DiscussionRequest $scene
+    $answer='A 32-year-old woman with curly black hair and blue eyes.'
+    $state=@{}
+    Invoke-Discussion $request $mode $state $cache $cancel
+    Check (!$request.plan.fixedSubject -and $request.messages[0].content -match 'facial feature' -and
+        $state.answer -ceq ($scene.translated+' '+$answer)) "$mode 僅固定畫風，保留人物特徵及明確年齡"
+    $scene.fixed='A woman.'
+    $scene.Remove('translated')
+    $scene.turns[0].user='站立，淺笑看向鏡頭'
+    $answer='Standing, smiling slightly at the camera.'
+    $state=@{}
+    $request=New-DiscussionRequest $scene
+    Invoke-Discussion $request $mode $state $cache $cancel
+    Check ($request.messages[0].content -match 'expression, gaze direction, pose' -and $state.answer -ceq "An adult woman. $answer") "$mode 固定人物補成年，保留表情視線姿勢"
+}
 $own=$cache.chat
 $models=@(@{name=$promptModel;digest='local';expires_at=[datetimeoffset]::Now.AddMinutes(8)})
 Reject {Release-DiscussionModel $cache} '同一模型被接手時不卸載'
