@@ -7,12 +7,23 @@ function New-DiscussionRequest($body) {
         $body.turns -isnot [array] -or $body.turns.Count -gt 10 -or $body.text -isnot [string] -or
         $body.text.Length -gt 2000 -or ($body.mode -eq 'chat' -and !$body.text.Trim()) -or
         ($body.mode -ne 'chat' -and ($body.text -or (!$body.turns.Count -and !$fixed.Trim())))) { throw '請先送出討論內容，每則訊息限 2000 字。' }
+    $split=$body.mode -in 'image','video' -and $fixed.Trim().Length -gt 0
+    $chinese=$fixed -match '\p{IsCJKUnifiedIdeographs}'
+    $translated=''
+    if ($body.Contains('translated')) {
+        $translated=$body.translated
+        if ($translated -isnot [string] -or $translated.Length -gt 3000 -or
+            ($translated -and (!$split -or !$chinese -or $translated -notmatch '[a-z]' -or $translated -match '[一-鿿]'))) {
+            throw '固定設定譯文無效，請修改固定設定後再試。'
+        }
+    }
     $rules='固定設定是使用者已決定的內容，每次都有效。保留固定設定與對話已決定的所有細節、動作、限制和鏡頭要求，以最新決定為準，不採用未確認的提議，不自行添加或改動內容。人物的成年說明只能補充，不能取代人物描述。物品、動物、風景不可擬人化或加入人物。'
+    $naming='人物一律以 woman 或 man 稱呼。「角色」「人物」依上下文性別譯為 woman 或 man。保留成年描述。'
     if ($body.mode -eq 'chat') {
         $rules+='你是圖影提示詞討論助手。全程只用繁體中文，限一至兩句短句，不列清單。先回答使用者的問題。需要釐清時，從主體、服裝、動作、鏡頭、光線與背景中只挑一項，最多問一個問題就停下等回答。不要重問已確定的事項。'
     } else {
         $rules+=' Output only one final English prompt without commentary, labels or questions. For nonhuman subjects omit all references to characters, people and age. '
-        $rules+='Preserve each specified fact from the fixed settings and conversation: gender, exact age, occupation, hairstyle, hair color, each garment with its color and the art style. For a female subject explicitly use the word woman, for a male subject use man. Never substitute character or person. If age is unspecified, adult may supplement the description. Never write "original character". '
+        $rules+=$naming+' Preserve gender, exact age, occupation, hairstyle, hair color, each garment with its color and the art style. '
         $rules+=switch ($body.mode) {
             image {'Describe one still image with the agreed subject, composition, lighting and setting.'}
             edit {'Write precise editing instructions for the existing image. Preserve all unchanged elements.'}
@@ -38,24 +49,43 @@ function New-DiscussionRequest($body) {
     if ($body.mode -ne 'chat' -and ($fixed -match '領結' -or $body.turns.user -match '領結')) {
         $last+=' Translate 領結 precisely as "bow tie".'
     }
-    if ($fixed.Trim()) {
+    $userText=($body.turns | ForEach-Object { $_.user }) -join ' '
+    $subject=Get-DiscussionSubject "$fixed $userText"
+    if ($split) {
+        $rules=$naming+' Translate the confirmed visual details into English only. The fixed subject is already supplied separately. Omit identity, age, hair and facial features. Include each specified garment and color, action, setting, camera and lighting constraint exactly once. No inventions or storytelling.'
+        $rules+=if ($body.mode -eq 'video') { ' Video prompt.' } else { ' Still image prompt.' }
+        $lines=foreach ($turn in $body.turns) { "User: $($turn.user) | Assistant: $($turn.reply)" }
+        $messages=@(@{role='system';content=$rules})
+        $last=($lines -join [Environment]::NewLine)+[Environment]::NewLine+'Merge repeated details. Ignore unconfirmed suggestions. Translate the agreed outfit, action, scene, camera and lighting into ONE short comma-separated English prompt. No headings. English only.'
+    } elseif ($fixed.Trim()) {
         $last="【固定設定】" + $fixed + [Environment]::NewLine + "【本次要求】" + $last
     }
     $messages+=@{role='user';content=$last}
-    return @{model=$promptModel;stream=$false;keep_alive='2m';messages=$messages
+    $request=@{model=$promptModel;stream=$false;keep_alive='2m';messages=$messages
         options=@{temperature=0;num_predict=$predict;num_ctx=8192}}
+    if ($body.mode -ne 'chat') {
+        $fixedSubject=Get-DiscussionSubject $fixed
+        if (!$fixedSubject -and $fixed -match '角色|人物') { $fixedSubject=$subject }
+        $request.plan=@{split=$split;fixed=$fixed;translate=($split -and $chinese);translated=$translated
+            subject=$subject;fixedSubject=$fixedSubject;naming=$naming;hasTurns=($body.turns.Count -gt 0)}
+    }
+    return $request
 }
 
-function Assert-DiscussionSubject($messages,$text) {
-    if ($text -match '\boriginal\s+characters?\b') {
-        throw '整理結果使用了不適當的人物泛稱，請重新整理成提示詞。'
-    }
-    # 只檢查使用者明確指定的單一性別，避免把助手提議或更改前後的兩種描述都當成要求。
-    $inputText=($messages | Where-Object role -eq 'user').content -join "`n"
-    $female=$inputText -match '女性|女士|女人|女子|女生|女主角|\b(woman|female)\b'
-    $male=$inputText -match '男性|男士|男人|男子|男生|男主角|\b(man|male)\b'
-    if ($female -and !$male -and $text -notmatch '\bwoman\b') { throw '整理結果缺少 woman，請重新整理成提示詞。' }
-    if ($male -and !$female -and $text -notmatch '\bman\b') { throw '整理結果缺少 man，請重新整理成提示詞。' }
+function Get-DiscussionSubject($inputText) {
+    $female=$inputText -match '女性|女士|女人|女子|女生|女主角|女角色|她|(?:性別|角色|人物)\s*[：:是為]?\s*女|\b(woman|female|she)\b'
+    $male=$inputText -match '男性|男士|男人|男子|男生|男主角|男角色|(?<!其)他(?!人)|(?:性別|角色|人物)\s*[：:是為]?\s*男|\b(man|male|he)\b'
+    if ($female -and !$male) { return 'woman' }
+    if ($male -and !$female) { return 'man' }
+    return ''
+}
+
+function Repair-DiscussionSubject([string]$text,$subject,[switch]$Verbatim) {
+    if (!$subject) { return ($text -replace '\boriginal\s+(?=characters?\b)','') }
+    $text=$text -replace '\b([aA])n\s+(?=original\s+character\b)','$1 '
+    $text=$text -replace '\boriginal\s+character\b',$subject
+    if (!$Verbatim) { $text=$text -replace '\bcharacter\b',$subject }
+    return $text
 }
 
 # /api/ps 沒有專案識別碼。只認領從空白狀態載入的模型，期限一旦變動就放棄所有權。
@@ -122,6 +152,76 @@ function Save-DiscussionModel($cache,$model,$cancel) {
     }
 }
 
+function Invoke-PromptPart($request,$model,$cache,$cancel,$state,$retry,$subject,$prefix,[switch]$Translation) {
+    $plan=$request.plan
+    $part=if ($Translation) { '固定設定翻譯' } else { '提示詞整理' }
+    $messages=$request.messages
+    if ($Translation) {
+        $messages=@(
+            @{role='system';content=$plan.naming+' Translate only the supplied fixed settings faithfully into English. Preserve exact age, occupation, hairstyle, hair color, clothing, art style and all other details. No additions. Output only the translation.'}
+            @{role='user';content=$plan.fixed}
+        )
+    }
+    $seed=Get-Random -Maximum 2147483646
+    for ($attempt=0;$attempt -le 1;$attempt++) {
+        $cancel.Token.ThrowIfCancellationRequested()
+        $wire=$request.Clone()
+        $wire.Remove('plan')
+        $wire.options=$request.options.Clone()
+        $wire.options.seed=$seed+$attempt
+        $wire.messages=$messages.Clone()
+        $instruction=''
+        if ($subject -and $prefix -notmatch "\b$subject\b") { $instruction+=" Use the exact word $subject for the subject." }
+        if ($attempt) {
+            $wire.options.temperature=0.5
+            $instruction+=' Keep the response within 1500 characters. State each detail only once, without repetition.'
+        }
+        $wire.messages[0]=@{role='system';content=$messages[0].content+$instruction}
+        $state.step=if ($attempt) { "${part}重試中" } else { "${part}中" }
+        $null=Get-DiscussionModel $cache
+        $cache.chat=$null
+        try { $reply=Send-Discussion $wire $cancel }
+        finally {
+            try { Save-DiscussionModel $cache $model $cancel }
+            catch { $cache.chat=$null }
+        }
+        $cancel.Token.ThrowIfCancellationRequested()
+        $text=Repair-DiscussionSubject ([string]$reply.message.content).Trim() $subject
+        $combined=if ($prefix) { "$prefix $text" } else { $text }
+        $issue=if (!$reply.done -or !$text -or $reply.done_reason -eq 'length') {
+            "$part 回覆不完整，請縮短固定設定或刪去對話中重複的描述。"
+        } elseif ($combined.Length -gt 3000) {
+            "$part 超過 3000 字元，請縮短固定設定，並精簡本次場景與動作。"
+        } elseif ($subject -and $combined -notmatch "\b$subject\b") {
+            "$part 缺少 $subject，請在固定設定或對話中明確標明人物性別，並移除互相矛盾的描述。"
+        } elseif ($text -notmatch '[a-z]' -or $text -match '[一-鿿]') {
+            "$part 含未翻譯的內容，請簡化中文描述或將專有名詞改成英文。"
+        }
+        if (!$issue) { return $combined }
+        if ($retry.used) { throw "已重試一次。$issue" }
+        $retry.used=$true
+    }
+}
+
+function Invoke-PromptCompilation($request,$model,$cache,$cancel,$state) {
+    $plan=$request.plan
+    $retry=@{used=$false}
+    $prefix=''
+    if ($plan.split) {
+        $prefix=$plan.fixed
+        if ($plan.translate) {
+            $prefix=$plan.translated
+            if (!$prefix) {
+                $prefix=Invoke-PromptPart $request $model $cache $cancel $state $retry $plan.fixedSubject '' -Translation
+            }
+            $state.translated=$prefix
+        }
+        $prefix=Repair-DiscussionSubject $prefix $plan.subject -Verbatim:(!$plan.translate)
+        if (!$plan.hasTurns) { return $prefix }
+    }
+    return Invoke-PromptPart $request $model $cache $cancel $state $retry $plan.subject $prefix
+}
+
 function Invoke-Discussion($request,$mode,$state,$cache,$cancel) {
     # 背景工作沿用主程式根據本機設定建立的請求，確保載入、核對及卸載使用同一名稱。
     $promptModel=$request.model
@@ -134,7 +234,11 @@ function Invoke-Discussion($request,$mode,$state,$cache,$cancel) {
         Release-ComfyModels
         $cancel.Token.ThrowIfCancellationRequested()
         $null=Get-DiscussionModel $cache
-        $state.step=if ($mode -eq 'chat') { '討論中' } else { '整理成提示詞中' }
+        if ($mode -ne 'chat') {
+            $state.answer=Invoke-PromptCompilation $request $model $cache $cancel $state
+            return
+        }
+        $state.step='討論中'
         $cache.chat=$null
         try { $reply=Send-Discussion $request $cancel }
         finally {
@@ -142,21 +246,12 @@ function Invoke-Discussion($request,$mode,$state,$cache,$cancel) {
             catch { $cache.chat=$null }
         }
         $text=([string]$reply.message.content).Trim()
-        if ($mode -ne 'chat' -and $text.Length -gt 3000) {
-            throw '整理結果超過 3000 字元，請縮短討論內容後再試。'
-        }
-        if (!$reply.done -or !$text -or $reply.done_reason -eq 'length' -or ($mode -eq 'chat' -and $text.Length -gt 1000)) {
+        if (!$reply.done -or !$text -or $reply.done_reason -eq 'length' -or $text.Length -gt 1000) {
             throw 'Ollama 回覆不完整，請縮短內容後再試。'
         }
-        if ($mode -ne 'chat') { Assert-DiscussionSubject $request.messages $text }
-        if ($mode -ne 'chat' -and ($text -notmatch '[a-z]' -or $text -match '[一-龥]')) {
-            throw '未取得英文提示詞，請重新整理成提示詞。'
-        }
         # 小模型偶爾仍列出多個問題，只呈現並保留到第一個問號。
-        if ($mode -eq 'chat') {
-            $end=$text.IndexOfAny([char[]]'？?')
-            if ($end -ge 0) { $text=$text.Substring(0,$end+1) }
-        }
+        $end=$text.IndexOfAny([char[]]'？?')
+        if ($end -ge 0) { $text=$text.Substring(0,$end+1) }
         $state.answer=$text
     } catch {
         $state.error=if ($_.Exception -is [Management.Automation.RuntimeException] -and $_.Exception.Message -match '[一-龥]') {

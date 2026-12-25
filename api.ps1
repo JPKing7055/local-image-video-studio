@@ -43,6 +43,9 @@ function Read-Discussion($body,$stop) {
     Update-Worker
     if ($chatCancel) { return @{busy=$true;step=$discussion.step} }
     $result=@{busy=$false;answer=$discussion.answer;error=$discussion.error}
+    if ($discussion.translated) {
+        $result.translated=$discussion.translated
+    }
     $script:discussion=$null
     return $result
 }
@@ -58,6 +61,7 @@ function Update-Worker {
         if ($chatCancel) {
             if ($chatCancel.IsCancellationRequested) {
                 $discussion.answer=$null
+                $discussion.translated=$null
                 $discussion.error='已停止討論。'
             }
             $chatCancel.Dispose()

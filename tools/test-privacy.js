@@ -128,6 +128,41 @@ test('固定設定每次附上、計入總長度，清除對話後保留，離�
   assert.equal(get('fixedCount').textContent,'0 / 1200 字');
 });
 
+test('中文固定譯文只留在本頁，清對話及切換生圖與文字影片時共用，修改或離頁時失效',async()=>{
+  const sent=[];
+  const {get,window,select}=openStudio(async(url,options)=>{
+    if(url==='/api/history') return Response.json({items:[]});
+    if(url==='/api/image') return new Response('');
+    if(url==='/api/discuss') {
+      sent.push(JSON.parse(options.body));
+      return Response.json({token:'test'});
+    }
+    return Response.json({busy:false,answer:'A woman.',translated:'A woman.'});
+  });
+  window.confirm=()=>true;
+  const fixed=get('chatFixed');
+  fixed.value='女性角色';
+  fixed.oninput();
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).translated,undefined);
+  get('chatClear').onclick();
+  get('videoMode').onclick();
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).translated,'A woman.');
+  await select({id:'a',kind:'images'});
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).translated,undefined);
+  await select(null);
+  fixed.value='女性角色，短髮';
+  fixed.oninput();
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).translated,undefined);
+  window.onpagehide();
+  fixed.value='女性角色，短髮';
+  await get('chatCompile').onclick();
+  assert.equal(sent.at(-1).translated,undefined);
+});
+
 test('長英文提示詞完整填入，超限提醒且原內容不變',async()=>{
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
   assert.match(html,/id="chatTrimmed"[^>]*hidden>較早的內容已不再參考，重要設定請重新說明</);

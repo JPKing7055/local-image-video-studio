@@ -120,7 +120,8 @@ function updateFixed() {
   $('fixedCount').textContent=fixed.length+' / 1200 字';
   $('chatCompile').disabled=busy||(!turns.length&&!fixed.trim());
 }
-$('chatFixed').oninput=updateFixed;
+let fixedTranslation=null;
+$('chatFixed').oninput=()=>{fixedTranslation=null;updateFixed();};
 function showChatStatus(text,error=false) {
   $('chatStatus').textContent=text;
   $('chatStatus').classList.toggle('error',error);
@@ -167,7 +168,9 @@ async function discuss(compile) {
   renderTurns(text);
   showChatStatus('準備中…');
   try {
-    const start=await api('discuss',{text,mode,fixed,turns:context});
+    const split=mode==='image'||mode==='video';
+    const translated=split&&fixedTranslation?.fixed===fixed?fixedTranslation.text:undefined;
+    const start=await api('discuss',{text,mode,fixed,turns:context,translated});
     job.token=start.token;
     if(job.stopping) await stopDiscussion(job);
     while(discussionJob===job) {
@@ -175,6 +178,7 @@ async function discuss(compile) {
       if(discussionJob!==job) return;
       if(!state.busy) {
         if(job.stopping) return showChatStatus('已停止討論。');
+        if(split&&state.translated&&fixed===$('chatFixed').value) fixedTranslation={fixed,text:state.translated};
         if(state.error) throw new Error(state.error);
         if(!state.answer) throw new Error('沒有收到回覆，請再試一次。');
         if(compile) {
@@ -240,6 +244,7 @@ $('chatClear').onclick=()=>{
   turns=[]; $('chatText').value=''; renderTurns(); showChatStatus('已清除對話。'); update();
 };
 window.onpagehide=()=>{
+  fixedTranslation=null;
   $('chatFixed').value='';
   $('fixedPanel').open=false;
   $('chatTrimmed').hidden=true;

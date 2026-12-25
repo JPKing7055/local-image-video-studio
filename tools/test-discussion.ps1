@@ -67,19 +67,20 @@ foreach($mode in 'image','edit','video','motion'){
     $fixedBody.mode=$mode
     $request=New-DiscussionRequest $fixedBody
     $rules=$request.messages[0].content
-    Check ($request.messages[-1].content.Contains($fixedBody.fixed) -and $rules -match '\bwoman\b' -and
-        $rules -match '\bman\b' -and $rules -match 'hairstyle, hair color' -and $rules -match 'art style') "$mode 保留固定設定與人物細節指示"
+    $split=$mode -in 'image','video'
+    Check ($request.plan.split -eq $split -and $request.messages[-1].content.Contains($fixedBody.fixed) -ne $split -and
+        $rules -match '\bwoman\b' -and $rules -match '\bman\b' -and $rules -notmatch 'original character') "$mode 依模式組合固定設定與正面稱呼指示"
 }
 
 $fixedBody.fixed='女性'
 $femaleRequest=New-DiscussionRequest $fixedBody
-Reject {Assert-DiscussionSubject $femaleRequest.messages 'A person.'} '明確指定女性時拒絕人物泛稱'
-Assert-DiscussionSubject $femaleRequest.messages 'A woman.'
+Check ((Repair-DiscussionSubject 'An adult original character.' $femaleRequest.plan.subject) -ceq 'An adult woman.') '女性替換稱呼並保留成年描述'
 $fixedBody.fixed=''
 $fixedBody.turns=@(@{user='男性';reply='女性'})
 $maleRequest=New-DiscussionRequest $fixedBody
-Reject {Assert-DiscussionSubject $maleRequest.messages 'A woman.'} '男性須有獨立單字 man，且不採用助手的性別建議'
-Assert-DiscussionSubject $maleRequest.messages 'A man.'
+Check ((Repair-DiscussionSubject 'An adult original character.' $maleRequest.plan.subject) -ceq 'An adult man.') '男性依使用者描述，忽略助手提議'
+$byContext=New-DiscussionRequest @{mode='image';fixed='角色，短髮';text='';turns=@(@{user='人物為女性';reply='好'})}
+Check ($byContext.plan.fixedSubject -eq 'woman') '固定設定未給性別時參考使用者對話'
 
 # 僅連到測試用回環連接埠，不傳送真實對話。
 $cancel=[Threading.CancellationTokenSource]::new()
@@ -101,9 +102,11 @@ function Read-LocalApi($url) {
     }
 }
 function Release-ComfyModels { $script:released=$true }
-function Send-Discussion {
+function Send-Discussion($payload) {
     if (!$released) { throw '尚未釋放' }
+    $script:sent+=@($payload)
     $script:models=@(@{name=$promptModel;digest='local';expires_at=[datetimeoffset]::Now.AddMinutes(2)})
+    if ($responses.Count) { return $responses.Dequeue() }
     return @{done=$true;message=@{content=$answer}}
 }
 function Send-LocalJson($url,$body) {
@@ -112,6 +115,8 @@ function Send-LocalJson($url,$body) {
     $script:models=@()
 }
 $cache=@{job='x'}
+$sent=@()
+$responses=[Collections.Queue]::new()
 $models=@()
 $state=@{}
 Invoke-Discussion $req chat $state $cache $cancel
@@ -138,10 +143,56 @@ $answer='A'*1001
 $state=@{}
 Invoke-Discussion $req chat $state $cache $cancel
 Check (!$state.answer -and $state.error) '一般聊天仍限制 1000 字元'
-$answer='An original character.'
+$answer='The adult original character.'
 $state=@{}
 Invoke-Discussion $compile motion $state $cache $cancel
-Check (!$state.answer -and $state.error -match '泛稱') '阻止整理結果含禁用泛稱'
+Check ($state.answer -ceq 'The adult character.') '未指定性別只移除 original'
+$answer='A person.'
+$sent=@()
+$state=@{}
+Invoke-Discussion $femaleRequest motion $state $cache $cancel
+Check ($sent.Count -eq 2 -and $sent[1].options.seed -ne $sent[0].options.seed -and
+    $sent[1].options.temperature -gt $sent[0].options.temperature -and $sent[1].messages[0].content -match '1500' -and
+    $state.error -match 'woman' -and $state.error -match '固定設定') '缺少稱呼重試一次、更換參數並指出修改位置'
+$answer='A man.'
+$responses.Enqueue(@{done=$true;done_reason='length';message=@{content='cut'}})
+$sent=@()
+$state=@{}
+Invoke-Discussion $maleRequest motion $state $cache $cancel
+Check ($sent.Count -eq 2 -and $state.answer -ceq 'A man.') '回覆中斷自動重試成功'
+$fixedBody.fixed='An adult man with silver hair.'
+$fixedBody.mode='video'
+$answer='Walking.'
+$state=@{}
+Invoke-Discussion (New-DiscussionRequest $fixedBody) video $state $cache $cancel
+Check ($state.answer -ceq ($fixedBody.fixed+' Walking.')) '英文固定設定原文置前'
+$fixedBody.fixed='角色是男性，銀髮。'
+$fixedBody.mode='image'
+$sent=@()
+$state=@{}
+$responses.Enqueue(@{done=$true;message=@{content='An adult original character with silver hair.'}})
+Invoke-Discussion (New-DiscussionRequest $fixedBody) image $state $cache $cancel
+Check ($sent.Count -eq 2 -and $sent[0].messages.Count -eq 2 -and $sent[0].messages[-1].content -ceq $fixedBody.fixed -and
+    $state.translated -ceq 'An adult man with silver hair.' -and $state.answer -ceq ($state.translated+' Walking.')) '中文固定設定單獨翻譯並放在最前面'
+$fixedBody.translated=$state.translated
+$state=@{}
+Invoke-Discussion (New-DiscussionRequest $fixedBody) image $state $cache $cancel
+Check ($sent.Count -eq 3 -and $state.answer.StartsWith($fixedBody.translated)) '重複整理只呼叫一次模型'
+Check (!($sent | Where-Object { $_.Contains('plan') -or $_.messages[0].content -match 'original character' })) '本機組合資料與禁用字詞不傳入模型規則'
+$sent=@()
+$responses.Enqueue(@{done=$true;message=@{content='x'*3000}})
+$state=@{}
+Invoke-Discussion (New-DiscussionRequest $fixedBody) image $state $cache $cancel
+Check ($sent.Count -eq 2 -and $state.answer -ceq ($fixedBody.translated+' Walking.')) '合計超過上限只重試本次描述，保留固定譯文'
+$fixedBody.Remove('translated')
+$sent=@()
+$responses.Enqueue(@{done=$false})
+$responses.Enqueue(@{done=$true;message=@{content='A man.'}})
+$responses.Enqueue(@{done=$true;done_reason='length';message=@{content='unfinished'}})
+$state=@{}
+Invoke-Discussion (New-DiscussionRequest $fixedBody) image $state $cache $cancel
+Check ($sent.Count -eq 3 -and $state.error -match '回覆不完整' -and $state.error -match '縮短' -and
+    $state.translated -eq 'A man.' -and !$state.answer) '固定翻譯與後段合計最多重試一次，失敗保留成功的翻譯'
 $own=$cache.chat
 $models=@(@{name=$promptModel;digest='local';expires_at=[datetimeoffset]::Now.AddMinutes(8)})
 Reject {Release-DiscussionModel $cache} '同一模型被接手時不卸載'
